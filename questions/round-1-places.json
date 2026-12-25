@@ -1,0 +1,105 @@
+{
+  "round": 1,
+  "key": "pehchaan",
+  "title": "Pehchaan Kahan",
+  "subtitle": "Identify the Place",
+  "seconds": { "clue1": 60, "clue2": 30 },
+  "questions": [
+    {
+      "id": "r1q1",
+      "team": "A",
+      "kind": "place",
+      "clue1": "I am a district in the far north. Here Simon Peter confessed Jesus as 'the Messiah, the Son of the living God', and here Jesus spoke of the rock on which he would build his church and of the keys of the kingdom of heaven. What place am I?",
+      "clue2Emoji": "🪨 🗝️ ⛪",
+      "clue2Text": "A rock, a key and a church",
+      "clue2Explanation": "The rock is Peter and the rock on which Jesus said he would build his church; the key is the keys of the kingdom of heaven; the church is 'I will build my church'. Jesus spoke all three in the district of Caesarea Philippi, right after Peter confessed him as the Messiah (Matthew 16:13–19).",
+      "answer": "Caesarea Philippi",
+      "accepted": ["Caesarea Philippi", "Caesarea", "District of Caesarea Philippi"],
+      "verse": "Matthew 16:13–20"
+    },
+    {
+      "id": "r1q2",
+      "team": "B",
+      "kind": "place",
+      "clue1": "I am a little town in the land of Judah, by no means least among its rulers. The prophet said a ruler would come from me to shepherd God's people Israel, and wise men from the East followed a star until it stopped over the place where the child lay. What am I?",
+      "clue2Emoji": "⭐ 🏠 👑",
+      "clue2Text": "A star over a house, and a newborn king",
+      "clue2Explanation": "The star is the star the wise men from the East followed; the house is where it stopped, over the child with Mary his mother; the crown is the child born 'king of the Jews'. The chief priests and scribes named the town from the prophet: Bethlehem in the land of Judah (Matthew 2:1–11).",
+      "answer": "Bethlehem",
+      "accepted": ["Bethlehem", "Bethlehem of Judea", "Bethlehem in Judea", "Bethlehem in the land of Judah"],
+      "verse": "Matthew 2:1–12"
+    },
+    {
+      "id": "r1q3",
+      "team": "C",
+      "kind": "place",
+      "clue1": "I am a town in Galilee where a carpenter's family made its home on returning from Egypt. Because of me, Matthew says, the prophets foretold that the Messiah would be called a Nazorean. What am I?",
+      "clue2Emoji": "🏘️ 🔨 🏠",
+      "clue2Text": "A little town and a carpenter's home",
+      "clue2Explanation": "The little town, the carpenter's hammer and the home point to the family of Joseph the carpenter settling in a town of Galilee after returning from Egypt. That town is Nazareth, and Matthew says this fulfilled the prophets: 'He will be called a Nazorean' (Matthew 2:19–23).",
+      "answer": "Nazareth",
+      "accepted": ["Nazareth", "Nazareth of Galilee", "Nazareth in Galilee"],
+      "verse": "Matthew 2:19–23"
+    },
+    {
+      "id": "r1q4",
+      "team": "D",
+      "kind": "place",
+      "clue1": "I am a town by the sea that Jesus made his home after leaving Nazareth. Here a centurion pleaded for his paralyzed servant, and here a paralyzed man was carried to Jesus on a bed. What town am I?",
+      "clue2Emoji": "🌊 🎣 🏠",
+      "clue2Text": "A town by the sea, with nets and a house",
+      "clue2Explanation": "The sea is the Sea of Galilee; the fishing net marks a fishing town on its shore; the house is the home Jesus made there after leaving Nazareth. Matthew names that lakeside town: Capernaum, 'by the sea, in the territory of Zebulun and Naphtali' (Matthew 4:13; see also 8:5 and 9:1–2).",
+      "answer": "Capernaum",
+      "accepted": ["Capernaum"],
+      "verse": "Matthew 4:13"
+    },
+    {
+      "id": "r1q5",
+      "team": "A",
+      "kind": "place",
+      "clue1": "I am the water where Jesus saw two brothers casting a net, and they left their nets at once to follow him. When a windstorm arose on me, Jesus rebuked the winds and the sea, and there was a dead calm. What am I?",
+      "clue2Emoji": "🌊 ⛵ 🎣",
+      "clue2Text": "A lake with boats and fishing nets",
+      "clue2Explanation": "The water, the boat and the net together picture the freshwater lake where Jesus called Peter and Andrew as they cast their net, and where he rebuked the winds and the sea from a boat. That lake is the Sea of Galilee (Matthew 4:18; 8:23–27).",
+      "answer": "Sea of Galilee",
+      "accepted": ["Sea of Galilee", "The Sea of Galilee", "Lake Gennesaret", "Lake of Gennesaret", "Sea of Tiberias", "Lake of Galilee"],
+      "verse": "Matthew 4:18"
+    },
+    {
+      "id": "r1q6",
+      "team": "B",
+      "kind": "place",
+      "clue1": "I am a foreign land. An angel of the Lord told Joseph to take the child and his mother and flee to me by night, for Herod was about to search for the child to destroy him. Out of me God called his Son. What am I?",
+      "clue2Emoji": "🐫 🌙 🏜️",
+      "clue2Text": "A night journey across the desert",
+      "clue2Explanation": "The moon is the night when Joseph took the child and his mother and fled; the desert and the camel picture the long road south to the foreign land of refuge. That land is Egypt — 'Out of Egypt I have called my son' (Matthew 2:13–15).",
+      "answer": "Egypt",
+      "accepted": ["Egypt", "Land of Egypt"],
+      "verse": "Matthew 2:13–15"
+    },
+    {
+      "id": "r1q7",
+      "team": "C",
+      "kind": "place",
+      "clue1": "I am the holy city. When Jesus rode into me on a donkey, the crowds cried, 'Hosanna to the Son of David!' Here he was crucified, and on the first day of the week the tomb in which he had been laid was found empty. What city am I?",
+      "clue2Emoji": "🌿 🐴 🏙️",
+      "clue2Text": "Branches on the road, a donkey and a holy city",
+      "clue2Explanation": "The branches are what the crowds spread on the road; the donkey is the animal Jesus rode, as the prophet foretold; the city is the holy city the crowds hailed with 'Hosanna to the Son of David!' All of this happened as Jesus entered Jerusalem (Matthew 21:1–11).",
+      "answer": "Jerusalem",
+      "accepted": ["Jerusalem", "Holy City"],
+      "verse": "Matthew 21:1–11"
+    },
+    {
+      "id": "r1q8",
+      "team": "D",
+      "kind": "place",
+      "clue1": "I am the place where Jesus threw himself on the ground in prayer: 'My Father, if it is possible, let this cup pass from me.' Then a large crowd with swords and clubs arrived, and Judas came with them to betray him. What place am I?",
+      "clue2Emoji": "🌳 🌙 ⚔️",
+      "clue2Text": "A place of prayer at night, and a crowd with swords",
+      "clue2Explanation": "The trees mark a garden; the moon is the night Jesus threw himself on the ground in prayer, 'let this cup pass from me'; the swords are the crowd with swords and clubs that Judas led there to arrest him. That garden is Gethsemane (Matthew 26:36–47).",
+      "answer": "Gethsemane",
+      "accepted": ["Gethsemane", "Garden of Gethsemane", "The garden of Gethsemane"],
+      "verse": "Matthew 26:36–56"
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "round": 2,
+  "key": "unscramble",
+  "title": "Unscramble",
+  "subtitle": "Words and sayings of Jesus",
+  "seconds": { "letters": 30, "clue": 30, "saying": 60 },
+  "questions": [
+    {
+      "id": "r2q1",
+      "team": "A",
+      "kind": "word",
+      "type": "Q1",
+      "letters": "G V E R O F I",
+      "answer": "FORGIVE",
+      "accepted": ["FORGIVE", "FORGIVES"],
+      "clue": "Matthew 6:14",
+      "verse": "Matthew 6:14"
+    },
+    {
+      "id": "r2q2",
+      "team": "B",
+      "kind": "word",
+      "type": "Q1",
+      "letters": "C I P L E S D I",
+      "answer": "DISCIPLE",
+      "accepted": ["DISCIPLE", "DISCIPLES"],
+      "clue": "Matthew 10:1",
+      "verse": "Matthew 10:1"
+    },
+    {
+      "id": "r2q3",
+      "team": "C",
+      "kind": "word",
+      "type": "Q1",
+      "letters": "T S E V R A H",
+      "answer": "HARVEST",
+      "accepted": ["HARVEST", "HARVESTS"],
+      "clue": "Matthew 9:37",
+      "verse": "Matthew 9:37"
+    },
+    {
+      "id": "r2q4",
+      "team": "D",
+      "kind": "word",
+      "type": "Q1",
+      "letters": "N E T S L A T",
+      "answer": "TALENTS",
+      "accepted": ["TALENTS", "TALENT"],
+      "clue": "Matthew 25:15",
+      "verse": "Matthew 25:15"
+    },
+    {
+      "id": "r2q5",
+      "team": "A",
+      "kind": "saying",
+      "type": "Q2",
+      "jumbled": "UOY ERA EHT THGIL FO EHT DLROW.",
+      "answer": "You are the light of the world.",
+      "accepted": ["You are the light of the world"],
+      "verse": "Matthew 5:14"
+    },
+    {
+      "id": "r2q6",
+      "team": "B",
+      "kind": "saying",
+      "type": "Q2",
+      "jumbled": "OUY REA HTE TSLA FO ETH RTAHE.",
+      "answer": "You are the salt of the earth.",
+      "accepted": ["You are the salt of the earth"],
+      "verse": "Matthew 5:13"
+    },
+    {
+      "id": "r2q7",
+      "team": "C",
+      "kind": "saying",
+      "type": "Q2",
+      "jumbled": "NI EGVTNYIEHR OD OT SHEOTR SA OUY DLUWO VEAH MTEH OD OT OUY.",
+      "answer": "In everything do to others as you would have them do to you.",
+      "accepted": ["In everything do to others as you would have them do to you", "Do to others as you would have them do to you"],
+      "verse": "Matthew 7:12"
+    },
+    {
+      "id": "r2q8",
+      "team": "D",
+      "kind": "saying",
+      "type": "Q2",
+      "jumbled": "RFO HEEWR WOT RO ERETH RAE DTHRGEAE NI YM MNEA, I MA HERET ONMAG HTME.",
+      "answer": "For where two or three are gathered in my name, I am there among them.",
+      "accepted": ["For where two or three are gathered in my name, I am there among them", "Where two or three are gathered in my name, I am there among them"],
+      "verse": "Matthew 18:20"
+    }
+  ]
+}

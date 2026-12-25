@@ -1,0 +1,12 @@
+# Live quiz scores are created at run time and must not be committed.
+data/
+
+# The bundled Node.js binary is ~90 MB; clones install Node.js instead (see README).
+runtime/
+
+# Scratch / editor noise
+*.log
+*.tmp
+node_modules/
+.DS_Store
+Thumbs.db

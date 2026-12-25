@@ -1,0 +1,81 @@
+{
+  "round": 3,
+  "key": "fastest-finger",
+  "title": "Fastest Finger First",
+  "subtitle": "Sayings of Jesus — Name the Reference",
+  "seconds": { "answer": 60 },
+  "questions": [
+    {
+      "id": "r3q1",
+      "kind": "reference",
+      "source": "Beatitude",
+      "quote": "Blessed are the poor in spirit, for theirs is the kingdom of heaven.",
+      "answer": "Matthew 5:3",
+      "accepted": ["Matthew 5:3", "Mt 5:3", "Mt. 5:3", "Matt 5:3", "5:3"],
+      "verse": "Matthew 5:3"
+    },
+    {
+      "id": "r3q2",
+      "kind": "reference",
+      "source": "Beatitude",
+      "quote": "Blessed are the peacemakers, for they will be called children of God.",
+      "answer": "Matthew 5:9",
+      "accepted": ["Matthew 5:9", "Mt 5:9", "Mt. 5:9", "Matt 5:9", "5:9"],
+      "verse": "Matthew 5:9"
+    },
+    {
+      "id": "r3q3",
+      "kind": "reference",
+      "source": "Teaching",
+      "quote": "Love your enemies and pray for those who persecute you.",
+      "answer": "Matthew 5:44",
+      "accepted": ["Matthew 5:44", "Mt 5:44", "Mt. 5:44", "Matt 5:44", "5:44"],
+      "verse": "Matthew 5:44"
+    },
+    {
+      "id": "r3q4",
+      "kind": "reference",
+      "source": "Teaching",
+      "quote": "Do not judge, so that you may not be judged.",
+      "answer": "Matthew 7:1",
+      "accepted": ["Matthew 7:1", "Mt 7:1", "Mt. 7:1", "Matt 7:1", "7:1"],
+      "verse": "Matthew 7:1"
+    },
+    {
+      "id": "r3q5",
+      "kind": "reference",
+      "source": "Teaching",
+      "quote": "Ask, and it will be given you; search, and you will find; knock, and the door will be opened for you.",
+      "answer": "Matthew 7:7",
+      "accepted": ["Matthew 7:7", "Mt 7:7", "Mt. 7:7", "Matt 7:7", "7:7"],
+      "verse": "Matthew 7:7"
+    },
+    {
+      "id": "r3q6",
+      "kind": "reference",
+      "source": "Teaching",
+      "quote": "Come to me, all you that are weary and are carrying heavy burdens, and I will give you rest.",
+      "answer": "Matthew 11:28",
+      "accepted": ["Matthew 11:28", "Mt 11:28", "Mt. 11:28", "Matt 11:28", "11:28"],
+      "verse": "Matthew 11:28"
+    },
+    {
+      "id": "r3q7",
+      "kind": "reference",
+      "source": "The Greatest Commandment",
+      "quote": "You shall love the Lord your God with all your heart, and with all your soul, and with all your mind.",
+      "answer": "Matthew 22:37",
+      "accepted": ["Matthew 22:37", "Mt 22:37", "Mt. 22:37", "Matt 22:37", "22:37"],
+      "verse": "Matthew 22:37"
+    },
+    {
+      "id": "r3q8",
+      "kind": "reference",
+      "source": "The Great Commission",
+      "quote": "Go therefore and make disciples of all nations, baptizing them in the name of the Father and of the Son and of the Holy Spirit",
+      "answer": "Matthew 28:19",
+      "accepted": ["Matthew 28:19", "Mt 28:19", "Mt. 28:19", "Matt 28:19", "28:19"],
+      "verse": "Matthew 28:19"
+    }
+  ]
+}
