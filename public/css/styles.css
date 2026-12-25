@@ -814,7 +814,18 @@ img { max-width: 100%; }
 .rapid-card .rapid-label { font-family: var(--serif); font-size: 1.3rem; font-weight: 700; color: var(--burgundy); }
 .rapid-card .rapid-points { font-family: var(--serif); font-size: 2rem; font-weight: 700; color: var(--royal); line-height: 1; }
 .rapid-card .rapid-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
-.rapid-card .rapid-buttons .btn { flex: 1 1 auto; }
+.rapid-card .rapid-buttons .btn { flex: 1 1 auto; min-width: 0; }
+.rapid-card .btn { padding: 0.5em 0.6em; font-size: 0.95rem; }
+.rapid-card .rapid-custom { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.rapid-card .rapid-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  background: #fff;
+}
 
 .log-list { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 4px; font-size: 0.95rem; }
 .log-list li { padding: 5px 10px; border-radius: 8px; background: var(--paper-soft); border: 1px solid var(--line); }

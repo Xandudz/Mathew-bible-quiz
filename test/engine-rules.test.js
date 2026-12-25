@@ -554,18 +554,25 @@ test('timer expiry: every answering seat missed with undo snapshots, pending unt
   engine.nextQuestion(state, rounds); // r1q3
 });
 
-test('Rapid Fire: +10 and ±1 score pad, undo, guards, and refusal outside Round V', () => {
+test('Rapid Fire: Quizmaster-chosen points, undo, guards, and refusal outside Round V', () => {
   const { state, rounds } = startsWithRoundIntro();
   expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: 10 }), 409);
   expectStatus(() => engine.rapidUndo(state), 409);
 
   playToRapidFire(state, rounds);
   assert.equal(state.phase, 'rapid-fire');
-  expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: 5 }), 400);
-  expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: -10 }), 400);
+  // Any whole-number reward is the Quizmaster's choice; only typos are refused.
   expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: '10' }), 400);
+  expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: 0 }), 400);
+  expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: 2.5 }), 400);
+  expectStatus(() => engine.rapidPoints(state, { seat: 0, delta: 1001 }), 400);
   expectStatus(() => engine.rapidPoints(state, { seat: 9, delta: 10 }), 400);
-  expectStatus(() => engine.rapidPoints(state, { seat: 1, delta: -1 }), 409); // would go below zero
+  engine.rapidPoints(state, { seat: 1, delta: 7 });
+  assert.equal(state.teams[1].rapidPoints, 7);
+  engine.rapidUndo(state);
+  engine.rapidPoints(state, { seat: 1, delta: -1 }); // no floor: deducting below zero is allowed
+  assert.equal(state.teams[1].rapidPoints, -1);
+  engine.rapidUndo(state);
   assert.equal(state.teams[1].rapidPoints, 0);
 
   const before = engine.totalFor(state, 1);

@@ -1263,7 +1263,7 @@
       h('h1', null, 'Round V — Rapid Fire'),
       h('h2', null, 'Run by the Quizmaster · no prepared questions')));
     intro.appendChild(h('p', null,
-      'Ask your rapid-fire questions aloud. Tap the buttons to score each team instantly: +10 for a full correct answer, +1 for a small bonus, −1 to take a point back. Made a mistake? Use "Undo last press".'));
+      'Ask your rapid-fire questions aloud. You decide how many questions each team gets and what each answer is worth: type any points (a negative number takes points away) and press "Add points", or use the quick +10 / +1 / −1 taps. Made a mistake? Use "Undo last press".'));
     main.appendChild(intro);
 
     const pad = h('section', { class: 'card' });
@@ -1274,6 +1274,21 @@
       rc.appendChild(h('div', { class: 'rapid-label' }, 'Team ' + team.label + (team.name ? ' — ' + team.name : '')));
       rc.appendChild(h('div', { class: 'rapid-points', text: (team.rapidPoints > 0 ? '+' : '') + team.rapidPoints }));
       rc.appendChild(h('div', { class: 'tcard-sub', text: 'Rapid Fire points · Overall total ' + team.total }));
+      const pointsInput = h('input', {
+        class: 'rapid-input',
+        type: 'number',
+        step: '1',
+        placeholder: 'e.g. 5 or -2',
+        'aria-label': 'Points for Team ' + team.label,
+      });
+      rc.appendChild(h('div', { class: 'rapid-custom' },
+        pointsInput,
+        h('button', {
+          class: 'btn',
+          type: 'button',
+          disabled: busy,
+          on: { click: () => act('rapid/points', { seat: team.seat, delta: Number(pointsInput.value) }) },
+        }, 'Add points')));
       rc.appendChild(h('div', { class: 'rapid-buttons' },
         h('button', {
           class: 'btn btn-good',
@@ -1290,7 +1305,7 @@
         h('button', {
           class: 'btn btn-bad',
           type: 'button',
-          disabled: busy || team.rapidPoints < 1,
+          disabled: busy,
           on: { click: () => act('rapid/points', { seat: team.seat, delta: -1 }) },
         }, '−1')));
       grid.appendChild(rc);
@@ -1412,7 +1427,7 @@
     }
     if (view.tiebreak) card.appendChild(tiebreakSummary(view.tiebreak));
     const rows = withFinalOrder(view.standings);
-    const anyRapid = rows.some((r) => r.rapidPoints > 0);
+    const anyRapid = rows.some((r) => (r.rapidPoints || 0) !== 0);
     const anyTb = rows.some((r) => r.tiebreakPoints > 0);
     card.appendChild(h('h2', null, 'Final standings'));
     card.appendChild(leaderboardTable(rows, { showRapid: anyRapid, showTiebreak: anyTb }));

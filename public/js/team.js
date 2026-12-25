@@ -1095,7 +1095,7 @@
     }
     if (view.tiebreak) card.appendChild(tiebreakBlock(view.tiebreak));
     const rows = view.leaderboard || [];
-    const anyRapid = rows.some((r) => r.rapidPoints > 0);
+    const anyRapid = rows.some((r) => (r.rapidPoints || 0) !== 0);
     const anyTb = rows.some((r) => r.tiebreakPoints > 0);
     card.appendChild(leaderboardTable(rows, { ownSeat: view.seat, showRapid: anyRapid, showTiebreak: anyTb }));
     return card;

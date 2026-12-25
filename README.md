@@ -68,7 +68,10 @@ up to 3010. Always read the addresses printed in the black window — they are t
 - Round II — Unscramble: unscramble the word, then the saying (10 pts / 5 pts after the reference clue).
 - Round III — Fastest Finger First: every team sees BUZZ; only the first buzz answers the reference (10 pts).
 - Round IV — Visual Round: picture question, open answer (10 pts), then hint (5 pts), then 4 options (2 pts).
-- Round V — Rapid Fire: spoken questions; the Quizmaster taps +10, +1 or −1 per team, with undo.
+- Round V — Rapid Fire: spoken questions; the Quizmaster alone decides how many questions each
+  team gets and what each answer is worth. Type any whole-number points per team (a negative
+  number deducts, and totals may go below zero if he chooses) or use the quick +10 / +1 / −1 taps,
+  with undo. Only obvious typos (non-whole numbers, zero, or beyond ±1000) are refused.
 - **Faith Cards**: each team has 2 per quiz; any team may arm one between questions to double
   that team's next correct answer.
 - **Clean Sweep**: +10 bonus for a team that scores on every question owned by it in Rounds I, II and IV

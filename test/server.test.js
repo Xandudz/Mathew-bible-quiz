@@ -1025,7 +1025,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('next-round');
   assert.equal(quiz.state.phase, 'rapid-fire');
 
-  // The score pad: +10, +1, −1, undo, and guards.
+  // The score pad: quick taps, custom points, undo, and typo guards.
   await admin('rapid/points', { seat: 1, delta: 10 });
   assert.equal(quiz.state.teams[1].rapidPoints, 10);
   await admin('rapid/undo');
@@ -1033,8 +1033,14 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('rapid/points', { seat: 1, delta: 1 });
   await admin('rapid/points', { seat: 1, delta: -1 });
   assert.equal(quiz.state.teams[1].rapidPoints, 0);
-  await adminFails('rapid/points', { seat: 1, delta: -1 }, 409);
-  await adminFails('rapid/points', { seat: 1, delta: 5 }, 400);
+  await admin('rapid/points', { seat: 1, delta: -1 }); // no floor: below zero is the Quizmaster's call
+  assert.equal(quiz.state.teams[1].rapidPoints, -1);
+  await admin('rapid/points', { seat: 1, delta: 5 }); // custom reward
+  assert.equal(quiz.state.teams[1].rapidPoints, 4);
+  await adminFails('rapid/points', { seat: 1, delta: 0 }, 400);
+  await adminFails('rapid/points', { seat: 1, delta: '5' }, 400);
+  await admin('rapid/undo');
+  await admin('rapid/undo');
   await admin('rapid/undo');
   await admin('rapid/undo');
   assert.equal(quiz.state.teams[1].rapidPoints, 0);
