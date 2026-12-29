@@ -7,18 +7,17 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { createQuizServer, lanAddresses } = require('../server.js');
-const engine = require('../lib/quiz-engine.js');
 const { loadRounds } = require('./helpers.js');
 
 const IMAGE_NAMES = [
-  'miracle-1-storm.png',
-  'miracle-2-feeding.png',
-  'miracle-3-fig-tree.png',
-  'miracle-4-empty-tomb.png',
-  'parable-5-sower.png',
-  'parable-6-mustard-seed.png',
-  'parable-7-lost-sheep.png',
-  'parable-8-hidden-treasure.png',
+  'visual-1.jpg',
+  'visual-2.jpg',
+  'visual-3.jpg',
+  'visual-4.jpg',
+  'visual-5.jpg',
+  'visual-6.jpg',
+  'visual-7.jpg',
+  'visual-8.jpg',
 ];
 
 function makeSite(t) {
@@ -36,7 +35,7 @@ function makeSite(t) {
   fs.writeFileSync(path.join(publicDir, 'js', 'team.js'), 'console.log("team");');
   fs.writeFileSync(path.join(publicDir, 'fonts', 'serif.woff2'), Buffer.from('wOF2'));
   fs.writeFileSync(path.join(publicDir, 'favicon.ico'), Buffer.from([0, 0, 1, 0]));
-  for (const name of IMAGE_NAMES) fs.writeFileSync(path.join(imagesDir, name), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  for (const name of IMAGE_NAMES) fs.writeFileSync(path.join(imagesDir, name), Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
   fs.writeFileSync(path.join(dir, 'secret.txt'), 'TOP SECRET');
   return { dir, publicDir, imagesDir, dataFile: path.join(dir, 'data', 'results.json'), rounds: loadRounds() };
 }
@@ -246,9 +245,9 @@ test('static files: pages, assets, MIME types, traversal blocked and unknown rou
   assert.equal(ico.status, 200);
   assert.equal(ico.headers.get('content-type'), 'image/x-icon');
 
-  const image = await api('/images/miracle-1-storm.png');
+  const image = await api('/images/visual-1.jpg');
   assert.equal(image.status, 200);
-  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('content-type'), 'image/jpeg');
 
   assert.equal((await api('/images/missing.png')).status, 404);
   assert.equal((await api('/css/missing.css')).status, 404);
@@ -457,22 +456,22 @@ test('SSE: admin and every team receive only their own view of the same question
   assert.doesNotMatch(qA.raw, /Caesarea Philippi/);
   assert.doesNotMatch(qA.raw, /A rock, a key and a church/);
 
-  // Team B receives the same question with its own label — no turn card, no answer.
+  // Team B watches the same question: no answer box, just "Team A is answering".
   const qB = await streamB.waitFor((e) => e.event === 'state' && e.data.question);
   assert.equal(qB.data.question.kind, 'place');
   assert.equal(qB.data.question.stage, 'clue1');
   assert.match(qB.data.question.riddle, /^I am a district in the far north/);
-  assert.equal(qB.data.question.teamLabel, 'B');
-  assert.equal(qB.data.question.canSubmit, true);
-  assert.equal(qB.data.turn, undefined);
+  assert.equal(qB.data.question.watching, true);
+  assert.equal(qB.data.question.turnTeam, 'A');
+  assert.equal(qB.data.question.canSubmit, false);
+  assert.equal(qB.data.turn.team, 'A');
   assert.doesNotMatch(qB.raw, /Caesarea/);
   assert.doesNotMatch(qB.raw, /A rock, a key and a church/);
 
   // The admin sees the whole question, including the answer and verse.
   const qAdmin = await waitForState(adminStream, (v) => v.phase === 'question' && Boolean(v.current));
   assert.equal(qAdmin.current.question.answer, 'Caesarea Philippi');
-  assert.equal(qAdmin.current.address, null);
-  assert.equal(qAdmin.current.simultaneous, true);
+  assert.equal(qAdmin.current.address, 0);
   assert.equal(qAdmin.role, 'admin');
 
   // Heartbeat comments arrive on every open stream.
@@ -575,27 +574,6 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
     assert.equal(res.status, 200, `${route} seat ${seat} -> ${res.status} ${res.text}`);
     return res;
   };
-  // Every seat except the owner misses the current step; then walk the
-  // clue/hint/option ladder until the question can be revealed.
-  const missOthers = async (owner) => {
-    for (let seat = 0; seat < 4; seat++) {
-      if (seat !== owner && quiz.state.current.seats[seat].status === 'answering') {
-        await admin('no-answer', { seat });
-      }
-    }
-  };
-  const settle = async (owner) => {
-    while (quiz.state.phase === 'question' && !engine.canReveal(quiz.state)) {
-      await missOthers(owner);
-      if (!engine.canReveal(quiz.state)) {
-        const stage = quiz.state.current.stage;
-        if (stage === 'open') await admin('show-hint');
-        else if (stage === 'hint') await admin('show-options');
-        else await admin('release-clue');
-      }
-    }
-  };
-
   const adminStream = await subscribe(base, '/api/events?role=admin');
   await waitForState(adminStream, (v) => v.role === 'admin');
   const streamA = await subscribe(base, `/api/events?role=team&seat=0&token=${tokens[0]}`);
@@ -608,34 +586,35 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('start-round');
   assert.equal(quiz.state.phase, 'round-intro');
 
-  // Any joined team may arm a Faith Card before the question starts.
-  await teamOk('faith-card', 1, { armed: true });
-  assert.equal(quiz.state.teams[1].faithArmed, true);
-  await teamOk('faith-card', 1, { armed: false }); // cancel before the question
-  assert.equal(quiz.state.teams[1].faithArmed, false);
+  // Only the team whose question comes next (Team A for r1q1) may arm a Faith Card.
+  await teamOk('faith-card', 0, { armed: true });
+  assert.equal(quiz.state.teams[0].faithArmed, true);
+  assert.equal((await team('faith-card', 1, { armed: true })).status, 409);
+  await teamOk('faith-card', 0, { armed: false }); // cancel before the question
+  assert.equal(quiz.state.teams[0].faithArmed, false);
 
-  await admin('begin-question'); // r1q1, owned by Team A, clue 1, all four teams answering
+  await admin('begin-question'); // r1q1, owned by Team A; the other three teams watch
   assert.equal(quiz.state.current.questionId, 'r1q1');
   assert.equal(quiz.state.current.stage, 'clue1');
   assert.equal((await team('faith-card', 0, { armed: true })).status, 409);
 
-  // Every team may answer at the same time; blank answers are refused.
+  // Only Team A may answer; blank answers are refused.
   const blank = await team('answer', 0, { text: '   ' });
   assert.equal(blank.status, 400);
   assert.match(blank.json.error, /Please type an answer/);
+  assert.equal((await team('answer', 1, { text: 'Nazareth' })).status, 409);
+  assert.equal((await team('answer', 2, { text: 'Antioch' })).status, 409);
+  await adminFails('judge', { seat: 1, correct: true }, 409);
+  await adminFails('no-answer', { seat: 3 }, 409);
 
-  // Wrong guesses at clue 1 from A and B → the emoji clue can be released at once,
-  // even while C and D are still answering.
+  // A Wrong verdict at clue 1 unlocks the emoji clue; the same team tries again.
   mark = streamA.mark();
   await teamOk('answer', 0, { text: 'Jerusalem' });
   await admin('judge', { seat: 0, correct: false });
-  await teamOk('answer', 1, { text: 'Nazareth' });
-  await admin('judge', { seat: 1, correct: false });
   await adminFails('reveal', {}, 409);
-  await teamOk('answer', 2, { text: 'Antioch' }); // C sent an answer at clue1, not judged yet
   await admin('release-clue');
-  assert.equal(quiz.state.current.seats[2].status, 'pending');
-  assert.equal(quiz.state.current.seats[3].status, 'answering');
+  assert.equal(quiz.state.current.stage, 'clue2');
+  assert.equal(quiz.state.current.status, 'answering');
   const clue2View = await streamA.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.stage === 'clue2', 3000, mark);
   assert.equal(clue2View.data.question.emoji, '🪨 🗝️ ⛪');
   assert.equal(clue2View.data.question.canSubmit, true);
@@ -649,8 +628,6 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   assert.equal(adminClue2.current.question.clue2Explanation, derive1);
   assert.equal(clue2View.raw.includes(derive1Json), false);
 
-  // C's clue1 answer is judged after the release and stays a clue1 verdict.
-  await admin('judge', { seat: 2, correct: false });
   assert.equal(quiz.state.results.r1q1, undefined);
   mark = streamA.mark();
   await teamOk('answer', 0, { text: 'Caesarea Philippi' });
@@ -659,7 +636,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   assert.equal(correctA1.data.question.emoji, undefined); // a correct team is never sent the emoji clue
   assert.deepEqual(quiz.state.results.r1q1, { bySeat: { 0: { points: 5, stage: 'clue2', faithCard: false } } });
   assert.deepEqual(savedNow().results.r1q1, { bySeat: { 0: { points: 5, stage: 'clue2', faithCard: false } } });
-  await missOthers(0);
+
   await admin('reveal');
   const revealA1 = await streamA.waitFor((e) => e.event === 'state' && e.data.reveal && e.data.reveal.answer === 'Caesarea Philippi');
   assert.deepEqual(revealA1.data.reveal.ownResult, { points: 5, stage: 'clue2', faithCard: false });
@@ -670,8 +647,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
 
   // r1q2 (Team B) with a Faith Card armed before the question starts: 10 × 2 = 20.
   await teamOk('faith-card', 1, { armed: true });
-  await teamOk('faith-card', 0, { armed: true }); // any team may arm, not just the owner
-  await teamOk('faith-card', 0, { armed: false });
+  assert.equal((await team('faith-card', 0, { armed: true })).status, 409); // not Team A's question
   await admin('next-question');
   assert.equal(quiz.state.current.questionId, 'r1q2');
   assert.equal(quiz.state.teams[1].faithCards, 1);
@@ -680,7 +656,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('judge', { seat: 1, correct: true });
   assert.deepEqual(quiz.state.results.r1q2, { bySeat: { 1: { points: 20, stage: 'clue1', faithCard: true } } });
   assert.deepEqual(savedNow().results.r1q2, { bySeat: { 1: { points: 20, stage: 'clue1', faithCard: true } } });
-  await settle(1);
+
   await admin('reveal');
   const revealB2 = await streamB.waitFor((e) => e.event === 'state' && e.data.reveal && e.data.reveal.answer === 'Bethlehem');
   assert.deepEqual(revealB2.data.reveal.ownResult, { points: 20, stage: 'clue1', faithCard: true });
@@ -692,10 +668,10 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   // r1q3 (Team C): misses both clues.
   await admin('next-question');
   await admin('no-answer', { seat: 2 });
-  await missOthers(2);
+
   await admin('release-clue');
   await admin('no-answer', { seat: 2 });
-  await missOthers(2);
+
   await admin('reveal');
   assert.equal(quiz.state.results.r1q3, undefined);
 
@@ -705,7 +681,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
     await admin('next-question');
     await teamOk('answer', seat, { text });
     await admin('judge', { seat, correct: true });
-    await settle(seat);
+
     await admin('reveal');
   }
   const summary1Mark = adminStream.mark();
@@ -735,7 +711,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('answer', 0, { text: 'FORGOT' });
   await admin('judge', { seat: 0, correct: false });
   await adminFails('reveal', {}, 409);
-  await missOthers(0);
+
   mark = streamA.mark();
   await admin('release-clue');
   const clueView = await streamA.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.referenceClue, 3000, mark);
@@ -745,7 +721,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('answer', 0, { text: 'FORGIVE' });
   await admin('judge', { seat: 0, correct: true });
   assert.deepEqual(quiz.state.results.r2q1, { bySeat: { 0: { points: 5, stage: 'clue', faithCard: false } } });
-  await missOthers(0);
+
   await admin('reveal');
 
   // r2q2 (B), r2q3 (C), r2q4 (D): word at the jumbled letters for 10.
@@ -753,7 +729,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
     await admin('next-question');
     await teamOk('answer', seat, { text });
     await admin('judge', { seat, correct: true });
-    await settle(seat);
+
     await admin('reveal');
   }
 
@@ -764,7 +740,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   assert.equal((await team('buzz', 0)).status, 409);
   await teamOk('answer', 0, { text: 'You are the light of the world.' });
   await admin('judge', { seat: 0, correct: true });
-  await missOthers(0);
+
   await admin('reveal');
 
   // r2q6 (Team B, saying): missed at the only step.
@@ -772,7 +748,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('answer', 1, { text: 'You are the salt' });
   await admin('judge', { seat: 1, correct: false });
   await adminFails('release-clue', {}, 409);
-  await missOthers(1);
+
   await admin('reveal');
   assert.equal(quiz.state.results.r2q6, undefined);
 
@@ -784,7 +760,6 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
     await admin('next-question');
     await teamOk('answer', seat, { text });
     await admin('judge', { seat, correct: true });
-    await missOthers(seat);
     await admin('reveal');
   }
   const summary2Mark = adminStream.mark();
@@ -825,12 +800,15 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   assert.equal(lateBuzz.status, 409);
   assert.match(lateBuzz.json.error, /buzzers are not open/);
   await adminFails('pick-team', { seat: 0 }, 409);
-  const buzzedView = await waitForState(streamB, (v) => v.question && v.question.quote, { since: mark });
-  assert.match(buzzedView.question.quote, /^Blessed are the poor in spirit/);
+  const buzzedView = await waitForState(streamB, (v) => v.question && v.question.kind === 'reference', { since: mark });
+  assert.equal(buzzedView.question.quote, undefined); // the verse is heard, not shown, until the reveal
+  assert.doesNotMatch(JSON.stringify(buzzedView.question), /Blessed are the poor in spirit/);
   assert.doesNotMatch(JSON.stringify(buzzedView.question), /Matthew 5:3/);
   await admin('judge', { seat: 1, correct: true });
   assert.deepEqual(quiz.state.results.r3q1, { bySeat: { 1: { points: 10, stage: 'answering', faithCard: false } } });
   await admin('reveal');
+  const reveal3 = await streamB.waitFor((e) => e.event === 'state' && e.data.reveal && e.data.reveal.kind === 'reference');
+  assert.match(reveal3.data.reveal.quote, /^Blessed are the poor in spirit/);
 
   // r3q2: nobody buzzes — the answer is revealed with no points.
   await admin('next-question');
@@ -884,7 +862,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
     3000,
     mark
   );
-  assert.equal(openView.data.question.image, '/images/miracle-1-storm.png');
+  assert.equal(openView.data.question.image, '/images/visual-1.jpg');
   assert.match(openView.data.question.prompt, /^Which miracle of Jesus/);
   assert.equal(openView.data.question.hint, undefined);
   assert.equal(openView.data.question.options, undefined);
@@ -893,7 +871,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('answer', 0, { text: 'Jesus calms the storm' });
   await admin('judge', { seat: 0, correct: true });
   assert.deepEqual(quiz.state.results.r4q1, { bySeat: { 0: { points: 10, stage: 'open', faithCard: false } } });
-  await settle(0);
+
   await admin('reveal');
   const reveal4 = await streamA.waitFor((e) => e.event === 'state' && e.data.reveal && e.data.reveal.answer === 'Jesus calms the storm');
   assert.equal(reveal4.data.reveal.correctIndex, 0);
@@ -909,7 +887,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('next-question');
   await admin('no-answer', { seat: 1 });
   await adminFails('show-options', {}, 409);
-  await missOthers(1);
+
   mark = streamB.mark();
   await admin('show-hint');
   const hintView = await streamB.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.hint, 3000, mark);
@@ -918,7 +896,7 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('answer', 1, { text: 'The stilling of the storm' });
   await admin('judge', { seat: 1, correct: false });
   await adminFails('reveal', {}, 409);
-  await missOthers(1);
+
   mark = streamB.mark();
   await admin('show-options');
   const optionsView = await streamB.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.options, 3000, mark);
@@ -933,13 +911,13 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await teamOk('option', 1, { index: 2 });
   assert.deepEqual(quiz.state.results.r4q2, { bySeat: { 1: { points: 2, stage: 'options', faithCard: false } } });
   assert.deepEqual(savedNow().results.r4q2, { bySeat: { 1: { points: 2, stage: 'options', faithCard: false } } });
-  const lockedView = await streamB.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.status === 'locked', 3000, mark);
-  assert.equal(lockedView.data.question.options.length, 4);
-  assert.doesNotMatch(lockedView.raw, /correctIndex/);
+  const pickedView = await streamB.waitFor((e) => e.event === 'state' && e.data.question && e.data.question.status === 'locked', 3000, mark);
+  assert.equal(pickedView.data.question.options.length, 4);
+  assert.doesNotMatch(pickedView.raw, /correctIndex/);
   const secondPick = await team('option', 1, { index: 1 });
   assert.equal(secondPick.status, 409);
   assert.match(secondPick.json.error, /already been chosen/);
-  await missOthers(1);
+
   await admin('reveal');
   const revealB4 = await streamB.waitFor((e) => e.event === 'state' && e.data.reveal && e.data.reveal.answer === 'The feeding of the five thousand');
   assert.equal(revealB4.data.reveal.correctIndex, 2);
@@ -948,65 +926,65 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   // r4q3 (Team C, miracle 3): all the way to the options, then a wrong pick for 0.
   await admin('next-question');
   await admin('no-answer', { seat: 2 });
-  await missOthers(2);
+
   await admin('show-hint');
   await admin('no-answer', { seat: 2 });
-  await missOthers(2);
+
   await admin('show-options');
   await teamOk('option', 2, { index: 0 });
   assert.equal(quiz.state.results.r4q3, undefined);
-  await missOthers(2);
+
   await admin('reveal');
 
   // r4q4 (Team D, miracle 4): solved from the hint for 5.
   await admin('next-question');
   await admin('no-answer', { seat: 3 });
-  await missOthers(3);
+
   await admin('show-hint');
   await teamOk('answer', 3, { text: 'The empty tomb' });
   await admin('judge', { seat: 3, correct: true });
   assert.deepEqual(quiz.state.results.r4q4, { bySeat: { 3: { points: 5, stage: 'hint', faithCard: false } } });
-  await settle(3);
+
   await admin('reveal');
 
   // r4q5 (Team A, parable 5): solved at the open picture for 10.
   await admin('next-question');
   await teamOk('answer', 0, { text: 'The parable of the sower' });
   await admin('judge', { seat: 0, correct: true });
-  await settle(0);
+
   await admin('reveal');
 
   // r4q6 (Team B, parable 6): right option for 2.
   await admin('next-question');
   await admin('no-answer', { seat: 1 });
-  await missOthers(1);
+
   await admin('show-hint');
   await admin('no-answer', { seat: 1 });
-  await missOthers(1);
+
   await admin('show-options');
   await teamOk('option', 1, { index: 0 });
   assert.deepEqual(quiz.state.results.r4q6, { bySeat: { 1: { points: 2, stage: 'options', faithCard: false } } });
-  await missOthers(1);
+
   await admin('reveal');
 
   // r4q7 (Team C, parable 7): solved at the open picture for 10.
   await admin('next-question');
   await teamOk('answer', 2, { text: 'The parable of the lost sheep' });
   await admin('judge', { seat: 2, correct: true });
-  await settle(2);
+
   await admin('reveal');
 
   // r4q8 (Team D, parable 8): right option for 2.
   await admin('next-question');
   await admin('no-answer', { seat: 3 });
-  await missOthers(3);
+
   await admin('show-hint');
   await admin('no-answer', { seat: 3 });
-  await missOthers(3);
+
   await admin('show-options');
   await teamOk('option', 3, { index: 1 });
   assert.deepEqual(quiz.state.results.r4q8, { bySeat: { 3: { points: 2, stage: 'options', faithCard: false } } });
-  await missOthers(3);
+
   await admin('reveal');
 
   const summary4Mark = adminStream.mark();
@@ -1180,14 +1158,15 @@ test('timers over HTTP: default seconds, extend, cancel, expiry, undo and restar
   assert.ok(timerEvent.current.timer.remainingMs > 55000 && timerEvent.current.timer.remainingMs <= 60000);
   assert.equal(timerEvent.current.defaultSeconds, 60);
 
-  // Every team's view carries the same timer on its own copy of the question.
+  // The watching teams see the same countdown on the shared question.
   const sessionA = await api('/api/session', { method: 'POST', body: { seat: 0, token: tokens[0] } });
   assert.equal(sessionA.json.view.question.timer.durationSec, 60);
   assert.ok(sessionA.json.view.question.timer.remainingMs > 0);
   const sessionB = await api('/api/session', { method: 'POST', body: { seat: 1, token: tokens[1] } });
   assert.equal(sessionB.json.view.question.timer.durationSec, 60);
-  assert.equal(sessionB.json.view.question.teamLabel, 'B');
-  assert.equal(sessionB.json.view.turn, undefined);
+  assert.equal(sessionB.json.view.question.watching, true);
+  assert.equal(sessionB.json.view.question.canSubmit, false);
+  assert.equal(sessionB.json.view.turn.team, 'A');
 
   // Extend (+15 s) and cancel.
   assert.equal((await api('/api/admin/timer/extend', { method: 'POST', body: {} })).status, 200);
@@ -1197,28 +1176,33 @@ test('timers over HTTP: default seconds, extend, cancel, expiry, undo and restar
   assert.equal(quiz.state.current.timer, null);
   assert.equal(savedNow().current.timer, null);
 
-  // expireNow(): a past-due timer misses every answering seat, each with an undo snapshot.
+  // expireNow(): a past-due timer closes the answer box without a Wrong verdict.
   await api('/api/admin/timer/start', { method: 'POST', body: { seconds: 5 } });
   assert.equal(quiz.expireNow(), false);
-  assert.deepEqual(quiz.state.current.seats.map((s) => s.status), ['answering', 'answering', 'answering', 'answering']);
+  assert.equal(quiz.state.current.status, 'answering');
   quiz.state.current.timer.endsAt = Date.now() - 1;
   const mark = adminStream.mark();
   assert.equal(quiz.expireNow(), true);
-  assert.deepEqual(quiz.state.current.seats.map((s) => s.status), ['missed', 'missed', 'missed', 'missed']);
-  assert.deepEqual(quiz.state.current.seats.map((s) => !!s.timedOut), [true, true, true, true]);
+  assert.equal(quiz.state.current.status, 'answering');
+  assert.equal(quiz.state.current.timedOut, true);
   assert.equal(quiz.state.current.stage, 'clue1');
   assert.equal(quiz.state.current.timer, null);
-  assert.equal(savedNow().current.seats[0].status, 'missed');
-  const missedEvent = await waitForState(adminStream, (v) => v.current && v.current.seats && v.current.seats.every((s) => s.status === 'missed'), { since: mark });
-  assert.equal(missedEvent.current.questionId, 'r1q1');
+  assert.equal(savedNow().current.timedOut, true);
+  const timedOutEvent = await waitForState(adminStream, (v) => v.current && v.current.timedOut === true, { since: mark });
+  assert.equal(timedOutEvent.current.questionId, 'r1q1');
   assert.equal(quiz.expireNow(), false);
 
-  // The reveal stays blocked; Undo restores one team's turn without touching the others.
+  // The box is closed to typing, but a spoken answer can still be marked Correct.
+  assert.equal((await api('/api/team/answer', { method: 'POST', body: { seat: 0, token: tokens[0], text: 'Caesarea Philippi' } })).status, 409);
   assert.equal((await api('/api/admin/reveal', { method: 'POST', body: {} })).status, 409);
+  assert.equal((await api('/api/admin/judge', { method: 'POST', body: { seat: 0, correct: true } })).status, 200);
+  assert.deepEqual(quiz.state.results.r1q1, { bySeat: { 0: { points: 10, stage: 'clue1', faithCard: false } } });
+
+  // Undo puts the closed box back exactly as it was: time out, no verdict.
   assert.equal((await api('/api/admin/undo', { method: 'POST', body: { seat: 0 } })).status, 200);
-  assert.equal(quiz.state.current.seats[0].status, 'answering');
-  assert.equal(quiz.state.current.seats[0].timedOut, false);
-  assert.equal(quiz.state.current.seats[1].status, 'missed');
+  assert.equal(quiz.state.current.status, 'answering');
+  assert.equal(quiz.state.current.timedOut, true);
+  assert.equal(quiz.state.results.r1q1, undefined);
 
   // Restart with a past-due timer: it expires immediately at startup.
   await api('/api/admin/timer/start', { method: 'POST', body: { seconds: 5 } });
@@ -1230,20 +1214,22 @@ test('timers over HTTP: default seconds, extend, cancel, expiry, undo and restar
   fs.writeFileSync(site.dataFile, JSON.stringify(file, null, 2), 'utf8');
 
   const second = await startQuiz(t, site);
-  assert.deepEqual(second.quiz.state.current.seats.map((s) => s.status), ['missed', 'missed', 'missed', 'missed']);
+  assert.equal(second.quiz.state.current.status, 'answering');
+  assert.equal(second.quiz.state.current.timedOut, true);
   assert.equal(second.quiz.state.current.timer, null);
   const savedAfterRestart = JSON.parse(fs.readFileSync(site.dataFile, 'utf8'));
-  assert.equal(savedAfterRestart.current.seats[0].status, 'missed');
-  assert.equal(savedAfterRestart.current.seats[0].undo.length, 1);
+  assert.equal(savedAfterRestart.current.timedOut, true);
+  assert.ok(savedAfterRestart.current.undo[0].length >= 1);
   const resumed = await second.api('/api/session', { method: 'POST', body: { seat: 0, token: tokens[0] } });
   assert.equal(resumed.status, 200);
-  assert.equal(resumed.json.view.question.status, 'missed');
+  assert.equal(resumed.json.view.question.status, 'answering');
   assert.equal(resumed.json.view.question.timedOut, true);
   assert.equal(resumed.json.view.question.timer, null);
   assert.equal(resumed.json.view.question.canSubmit, false);
 
   // Undo, then restart with a timer that still has a moment to run: it is re-armed.
   assert.equal((await second.api('/api/admin/undo', { method: 'POST', body: { seat: 0 } })).status, 200);
+  assert.equal(second.quiz.state.current.timedOut, false);
   assert.equal((await second.api('/api/admin/timer/start', { method: 'POST', body: { seconds: 5 } })).status, 200);
   await second.quiz.stop();
   const file2 = JSON.parse(fs.readFileSync(site.dataFile, 'utf8'));
@@ -1251,16 +1237,17 @@ test('timers over HTTP: default seconds, extend, cancel, expiry, undo and restar
   fs.writeFileSync(site.dataFile, JSON.stringify(file2, null, 2), 'utf8');
 
   const third = await startQuiz(t, site);
-  assert.equal(third.quiz.state.current.seats[0].status, 'answering');
+  assert.equal(third.quiz.state.current.status, 'answering');
   assert.ok(third.quiz.state.current.timer);
   const deadline = Date.now() + 4000;
-  while (third.quiz.state.current.seats[0].status !== 'missed' && Date.now() < deadline) {
+  while (!third.quiz.state.current.timedOut && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  assert.equal(third.quiz.state.current.seats[0].status, 'missed');
+  assert.equal(third.quiz.state.current.timedOut, true);
+  assert.equal(third.quiz.state.current.status, 'answering'); // never an automatic Wrong verdict
   assert.equal(third.quiz.state.current.timer, null);
   const savedAfterRearm = JSON.parse(fs.readFileSync(site.dataFile, 'utf8'));
-  assert.equal(savedAfterRearm.current.seats[0].status, 'missed');
+  assert.equal(savedAfterRearm.current.timedOut, true);
 });
 
 test('round countdown adjustment over HTTP: before the round only, values validated, teams see it', async (t) => {
@@ -1324,4 +1311,276 @@ test('exit routes over HTTP: end-round jumps to the summary, end-quiz jumps to t
   assert.equal((await api('/api/admin/end-quiz', { method: 'POST', body: {} })).status, 409);
   const finalSession = await api('/api/session', { method: 'POST', body: { seat: 1, token: tokens[1] } });
   assert.equal(finalSession.json.view.phase, 'final');
+});
+
+test('laptop replacement over HTTP: old laptop kicked, new laptop taps to continue, everything kept', async (t) => {
+  const site = makeSite(t);
+  const { quiz, base, api } = await startQuiz(t, site);
+  const tokens = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const res = await api('/api/join', { method: 'POST', body: { seat, teamName: `Team ${'ABCD'[seat]}`, captain: `C${seat}` } });
+    tokens.push(res.json.token);
+  }
+  const adminStream = await subscribe(base, '/api/events?role=admin');
+  await waitForState(adminStream, (v) => v.role === 'admin');
+  await api('/api/admin/start-round', { method: 'POST', body: {} });
+  await api('/api/admin/begin-question', { method: 'POST', body: {} });
+  assert.equal((await api('/api/team/answer', { method: 'POST', body: { seat: 0, token: tokens[0], text: 'Caesarea Philippi' } })).status, 200);
+  assert.equal((await api('/api/admin/judge', { method: 'POST', body: { seat: 0, correct: true } })).status, 200);
+
+  const streamA = await subscribe(base, `/api/events?role=team&seat=0&token=${tokens[0]}`);
+  await waitForState(streamA, (v) => v.role === 'team');
+
+  assert.equal((await api('/api/admin/replace-laptop', { method: 'POST', body: { seat: 0 } })).status, 200);
+  const kicked = await streamA.waitFor((e) => e.event === 'released');
+  assert.deepEqual(kicked.data, { reason: 'replaced' });
+  await streamA.waitForClose();
+  assert.equal((await api('/api/session', { method: 'POST', body: { seat: 0, token: tokens[0] } })).status, 401);
+  await waitForState(adminStream, (v) => v.teams[0].awaitingLaptop === true && v.teams[0].joined === true);
+
+  const pub = await api('/api/public');
+  assert.equal(pub.json.seats[0].awaiting, true);
+  assert.equal(pub.json.seats[0].joined, true);
+  assert.equal(pub.json.seats[0].name, 'Team A');
+
+  const rejoin = await api('/api/rejoin', { method: 'POST', body: { seat: 0 } });
+  assert.equal(rejoin.status, 200, rejoin.text);
+  assert.equal(rejoin.json.seat, 0);
+  assert.notEqual(rejoin.json.token, tokens[0]);
+  assert.equal(rejoin.json.view.team.name, 'Team A');
+  assert.equal(rejoin.json.view.team.total, 10);
+  assert.equal((await api('/api/rejoin', { method: 'POST', body: { seat: 0 } })).status, 409);
+
+  const session = await api('/api/session', { method: 'POST', body: { seat: 0, token: rejoin.json.token } });
+  assert.equal(session.status, 200);
+  assert.equal(session.json.view.team.total, 10);
+  const streamA2 = await subscribe(base, `/api/events?role=team&seat=0&token=${rejoin.json.token}`);
+  await waitForState(streamA2, (v) => v.role === 'team');
+  streamA2.close();
+  await waitForState(adminStream, (v) => v.teams[0].awaitingLaptop === false);
+
+  // A seat nobody joined cannot be swapped.
+  assert.equal((await api('/api/admin/reset', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await api('/api/admin/replace-laptop', { method: 'POST', body: { seat: 3 } })).status, 409);
+  adminStream.close();
+});
+
+test('undo-last over HTTP: works after reveal and Next question, pauses restored timers, survives restart', async (t) => {
+  const site = makeSite(t);
+  const { quiz, base, api } = await startQuiz(t, site);
+  const tokens = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const res = await api('/api/join', { method: 'POST', body: { seat, teamName: `Team ${'ABCD'[seat]}`, captain: `C${seat}` } });
+    tokens.push(res.json.token);
+  }
+  const adminStream = await subscribe(base, '/api/events?role=admin');
+  await waitForState(adminStream, (v) => v.role === 'admin');
+  await api('/api/admin/start-round', { method: 'POST', body: {} });
+  await api('/api/admin/begin-question', { method: 'POST', body: {} });
+  assert.equal((await api('/api/admin/judge', { method: 'POST', body: { seat: 0, correct: true } })).status, 200);
+
+  // Undo a spoken verdict while the question is still open: the countdown was
+  // running when the Quizmaster judged, so it must come back paused, with no
+  // live deadline. (A typed answer would already have stopped the clock.)
+  let undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'judge');
+  assert.equal(quiz.state.current.status, 'answering');
+  assert.equal(quiz.state.current.timer.paused, true);
+  const av = await waitForState(adminStream, (v) => v.current && v.current.timer && v.current.timer.paused === true);
+  assert.equal(av.current.timer.endsAt, null);
+  assert.equal(av.canUndoLast, true);
+
+  // Undo never signs out laptops.
+  for (let seat = 0; seat < 4; seat++) {
+    assert.equal((await api('/api/session', { method: 'POST', body: { seat, token: tokens[seat] } })).status, 200);
+  }
+  assert.equal((await api('/api/admin/timer/resume', { method: 'POST', body: {} })).status, 200);
+  assert.equal(quiz.state.current.timer.paused, undefined);
+  assert.ok(quiz.state.current.timer.endsAt > Date.now());
+
+  // Play the question out, then undo Next question and the reveal itself.
+  assert.equal((await api('/api/admin/judge', { method: 'POST', body: { seat: 0, correct: true } })).status, 200);
+  assert.equal((await api('/api/admin/reveal', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await api('/api/admin/next-question', { method: 'POST', body: {} })).status, 200);
+  assert.equal(quiz.state.current.questionId, 'r1q2');
+
+  undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'next-question');
+  assert.equal(quiz.state.current.questionId, 'r1q1');
+  assert.equal(quiz.state.phase, 'revealed');
+
+  undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'reveal');
+  assert.equal(quiz.state.phase, 'question');
+  assert.equal(quiz.state.current.status, 'correct');
+
+  // The undo trail is in the save file and survives a restart.
+  const saved = JSON.parse(fs.readFileSync(site.dataFile, 'utf8'));
+  assert.ok(Array.isArray(saved.history));
+  assert.ok(saved.history.length > 0 && saved.history.length <= 20);
+  await quiz.stop();
+  const second = await startQuiz(t, site);
+  const undo2 = await second.api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo2.status, 200, undo2.text);
+  assert.equal((await second.api('/api/admin/reset', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await second.api('/api/admin/undo-last', { method: 'POST', body: {} })).status, 409);
+  adminStream.close();
+});
+
+test('typed answer stops the countdown over HTTP; undoing the verdict leaves it stopped', async (t) => {
+  const site = makeSite(t);
+  const { quiz, base, api } = await startQuiz(t, site);
+  const tokens = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const res = await api('/api/join', { method: 'POST', body: { seat, teamName: `Team ${'ABCD'[seat]}`, captain: `C${seat}` } });
+    tokens.push(res.json.token);
+  }
+  const adminStream = await subscribe(base, '/api/events?role=admin');
+  await waitForState(adminStream, (v) => v.role === 'admin');
+  await api('/api/admin/start-round', { method: 'POST', body: {} });
+  await api('/api/admin/begin-question', { method: 'POST', body: {} });
+  const running = await waitForState(adminStream, (v) => v.current && v.current.timer && !v.current.timer.paused);
+  assert.ok(running.current.timer.endsAt > Date.now(), 'countdown running before the answer');
+
+  assert.equal((await api('/api/team/answer', { method: 'POST', body: { seat: 0, token: tokens[0], text: 'Caesarea Philippi' } })).status, 200);
+  assert.equal(quiz.state.current.status, 'pending');
+  assert.equal(quiz.state.current.timer, null, 'the typed answer stopped the clock');
+  const stopped = await waitForState(adminStream, (v) => v.current && v.current.status === 'pending');
+  assert.equal(stopped.current.timer, null, 'console sees the clock stopped');
+
+  assert.equal((await api('/api/admin/judge', { method: 'POST', body: { seat: 0, correct: true } })).status, 200);
+  const undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'judge');
+  assert.equal(quiz.state.current.status, 'pending');
+  assert.equal(quiz.state.current.timer, null, 'no clock to restore: the answer had stopped it');
+  adminStream.close();
+});
+
+test('correct-score over HTTP: separate column, included in totals, undoable', async (t) => {
+  const site = makeSite(t);
+  const { quiz, base, api } = await startQuiz(t, site);
+  const tokens = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const res = await api('/api/join', { method: 'POST', body: { seat, teamName: `Team ${'ABCD'[seat]}`, captain: `C${seat}` } });
+    tokens.push(res.json.token);
+  }
+  assert.equal((await api('/api/admin/correct-score', { method: 'POST', body: { seat: 2, delta: 5 } })).status, 200);
+  const session = await api('/api/session', { method: 'POST', body: { seat: 2, token: tokens[2] } });
+  assert.equal(session.json.view.team.total, 5);
+  assert.equal(session.json.view.team.correctionPoints, 5);
+  const adminStream = await subscribe(base, '/api/events?role=admin');
+  const av = await waitForState(adminStream, (v) => v.role === 'admin' && v.corrections.length === 1);
+  assert.equal(av.teams[2].correctionPoints, 5);
+  assert.equal((await api('/api/admin/correct-score', { method: 'POST', body: { seat: 2, delta: 0 } })).status, 400);
+  assert.equal((await api('/api/admin/correct-score', { method: 'POST', body: { seat: 2, delta: 2.5 } })).status, 400);
+
+  const undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'correct-score');
+  const after = await api('/api/session', { method: 'POST', body: { seat: 2, token: tokens[2] } });
+  assert.equal(after.json.view.team.total, 0);
+  assert.equal(after.json.view.team.correctionPoints, 0);
+  assert.equal(quiz.state.corrections.length, 0);
+  adminStream.close();
+});
+
+test('an old-format save is kept as a backup file and the quiz starts a fresh lobby', async (t) => {
+  const site = makeSite(t);
+  const backupPath = site.dataFile.replace(/results\.json$/, 'results.backup.json');
+  const backup2Path = site.dataFile.replace(/results\.json$/, 'results.backup-2.json');
+  const oldSave = {
+    schema: 2,
+    phase: 'question',
+    roundIndex: 0,
+    teams: [{ seat: 0, joined: true, name: 'Old Team A', captain: 'Old', token: 'old-token', faithCards: 1, rapidPoints: 0 }],
+    results: { r1q1: { bySeat: { 0: { points: 10, stage: 'clue1', faithCard: false } } } },
+    current: { questionId: 'r1q1', seats: [{ status: 'pending' }] },
+  };
+  fs.mkdirSync(path.dirname(site.dataFile), { recursive: true });
+  fs.writeFileSync(site.dataFile, JSON.stringify(oldSave), 'utf8');
+
+  const { quiz, api } = await startQuiz(t, site);
+  assert.equal(quiz.state.phase, 'lobby');
+  assert.equal(quiz.state.teams.every((team) => !team.joined), true);
+  assert.deepEqual(quiz.state.results, {});
+  assert.deepEqual(JSON.parse(fs.readFileSync(backupPath, 'utf8')), oldSave);
+  const pub = await api('/api/public');
+  assert.equal(pub.json.phase, 'lobby');
+  assert.equal(pub.json.seats.every((s) => !s.joined), true);
+
+  // A second old-format save gets its own numbered backup; the first is never overwritten.
+  await quiz.stop();
+  fs.writeFileSync(site.dataFile, JSON.stringify({ ...oldSave, schema: 1 }), 'utf8');
+  const second = await startQuiz(t, site);
+  assert.equal(second.quiz.state.phase, 'lobby');
+  assert.equal(JSON.parse(fs.readFileSync(backup2Path, 'utf8')).schema, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(backupPath, 'utf8')), oldSave);
+});
+
+test('go-to-round over HTTP: replays just that round, keeps the others, and Undo last step restores it', async (t) => {
+  const site = makeSite(t);
+  const { quiz, base, api } = await startQuiz(t, site);
+  const tokens = [];
+  for (let seat = 0; seat < 4; seat++) {
+    const res = await api('/api/join', { method: 'POST', body: { seat, teamName: `Team ${'ABCD'[seat]}`, captain: `C${seat}` } });
+    tokens.push(res.json.token);
+  }
+  const adminStream = await subscribe(base, '/api/events?role=admin');
+  await waitForState(adminStream, (v) => v.role === 'admin');
+  await api('/api/admin/start-round', { method: 'POST', body: {} });
+
+  // Drive the open round to its summary: every owner types an answer and is judged correct.
+  async function playCurrentRound() {
+    await api('/api/admin/begin-question', { method: 'POST', body: {} });
+    while (quiz.state.phase !== 'round-summary') {
+      const seat = quiz.state.current.teamId;
+      await api('/api/team/answer', { method: 'POST', body: { seat, token: tokens[seat], text: 'answer' } });
+      await api('/api/admin/judge', { method: 'POST', body: { seat, correct: true } });
+      await api('/api/admin/reveal', { method: 'POST', body: {} });
+      await api('/api/admin/next-question', { method: 'POST', body: {} });
+    }
+  }
+  const total = async (seat) => (await api('/api/session', { method: 'POST', body: { seat, token: tokens[seat] } })).json.view.team.total;
+
+  await playCurrentRound(); // Round I summary
+  await api('/api/admin/next-round', { method: 'POST', body: {} }); // Round II intro
+  await playCurrentRound(); // Round II summary
+  assert.equal(await total(0), 60); // Round I 30 + Round II 30
+  assert.ok(quiz.state.results.r1q1);
+  assert.ok(quiz.state.results.r2q1);
+  assert.ok(quiz.state.bonuses.pehchaan);
+  assert.ok(quiz.state.bonuses.unscramble);
+
+  const go = await api('/api/admin/go-to-round', { method: 'POST', body: { round: 2 } });
+  assert.equal(go.status, 200, go.text);
+  assert.equal(quiz.state.phase, 'round-intro');
+  assert.equal(quiz.state.roundIndex, 1);
+  assert.equal(quiz.state.qIndex, 0);
+  assert.equal(quiz.state.current, null);
+  assert.equal(quiz.state.results.r2q1, undefined);
+  assert.equal(quiz.state.bonuses.unscramble, undefined);
+  assert.ok(quiz.state.results.r1q1, 'Round I results kept');
+  assert.ok(quiz.state.bonuses.pehchaan, 'Round I bonus kept');
+  assert.equal(await total(0), 30); // only Round I remains
+  const av = await waitForState(adminStream, (v) => v.phase === 'round-intro' && v.round && v.round.number === 2);
+  assert.equal(av.canUndoLast, true);
+
+  // A round outside I-IV is refused.
+  assert.equal((await api('/api/admin/go-to-round', { method: 'POST', body: { round: 5 } })).status, 400);
+  assert.equal((await api('/api/admin/go-to-round', { method: 'POST', body: { round: 0 } })).status, 400);
+
+  // Undo last step puts the round summary, its points and its bonus back.
+  const undo = await api('/api/admin/undo-last', { method: 'POST', body: {} });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.undone, 'go-to-round');
+  assert.equal(quiz.state.phase, 'round-summary');
+  assert.equal(quiz.state.roundIndex, 1);
+  assert.ok(quiz.state.results.r2q1);
+  assert.ok(quiz.state.bonuses.unscramble);
+  assert.equal(await total(0), 60);
+  adminStream.close();
 });

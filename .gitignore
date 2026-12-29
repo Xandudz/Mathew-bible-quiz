@@ -10,3 +10,5 @@ runtime/
 node_modules/
 .DS_Store
 Thumbs.db
+# Internal agent planning artifacts are not part of the church package.
+docs/superpowers/

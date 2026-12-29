@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const engine = require('./lib/quiz-engine.js');
 const { createStore } = require('./lib/store.js');
@@ -98,7 +99,26 @@ function createQuizServer(options = {}) {
   }
 
   const store = createStore(dataFile);
-  const state = engine.normalizeState(store.load() || engine.createState());
+  const loaded = store.load();
+  let state;
+  if (loaded && loaded.schema !== engine.SCHEMA) {
+    // The save format changed (one team answers each question). Keep the old
+    // scores as a backup file and start a fresh lobby.
+    const dir = path.dirname(dataFile);
+    const base = path.basename(dataFile, '.json');
+    let backup = path.join(dir, `${base}.backup.json`);
+    let n = 1;
+    while (fs.existsSync(backup)) {
+      n += 1;
+      backup = path.join(dir, `${base}.backup-${n}.json`);
+    }
+    fs.renameSync(dataFile, backup);
+    state = engine.createState();
+    store.save(state);
+    console.log(`Old save format found. Kept it as ${path.basename(backup)} and started a fresh lobby.`);
+  } else {
+    state = engine.normalizeState(loaded || engine.createState());
+  }
   const clients = new Set();
   const onlineCount = engine.LABELS.map(() => 0);
   let timerHandle = null;
@@ -120,6 +140,12 @@ function createQuizServer(options = {}) {
     view.teams = view.teams.map((team) => ({ ...team, online: onlineCount[team.seat] > 0 }));
     view.joinUrls = joinUrls();
     view.port = api.port || null;
+    return view;
+  }
+
+  function audiencePayload(now) {
+    const view = engine.audienceView(state, rounds, now);
+    view.teams = view.teams.map((team) => ({ ...team, online: onlineCount[team.seat] > 0 }));
     return view;
   }
 
@@ -151,6 +177,10 @@ function createQuizServer(options = {}) {
         sendEvent(client, 'state', adminPayload(now));
         continue;
       }
+      if (client.role === 'audience') {
+        sendEvent(client, 'state', audiencePayload(now));
+        continue;
+      }
       const team = state.teams[client.seat];
       if (!team || !team.joined || team.token !== client.token) {
         kickClient(client, 'released');
@@ -171,7 +201,7 @@ function createQuizServer(options = {}) {
     clearTimerHandle();
     if (stopping) return;
     const timer = state.current && state.current.timer;
-    if (!timer) return;
+    if (!timer || timer.paused) return;
     const delay = Math.max(0, Math.min(timer.endsAt - Date.now(), 2147483647));
     timerHandle = setTimeout(() => {
       timerHandle = null;
@@ -190,15 +220,17 @@ function createQuizServer(options = {}) {
     return changed;
   }
 
-  function apply(action) {
+  function apply(action, snapshotLabel) {
     const now = Date.now();
     const expired = engine.expireTimer(state, now);
+    const before = snapshotLabel ? engine.historySnapshot(state) : null;
     let ok = false;
     try {
       action(now);
       ok = true;
     } finally {
       if (ok || expired) {
+        if (ok && before) engine.pushHistory(state, snapshotLabel, now, before);
         saveState();
         broadcast();
       }
@@ -218,6 +250,18 @@ function createQuizServer(options = {}) {
     }
   }
 
+  // Steps worth remembering for "Undo last step". Signing laptops in or out,
+  // swapping a laptop and resetting are deliberately NOT undoable.
+  const SNAPSHOT_ACTIONS = new Set([
+    'start-round', 'round-timer', 'begin-question', 'release-clue', 'show-hint', 'show-options',
+    'judge', 'no-answer', 'reveal', 'next-question', 'next-round', 'go-to-round', 'faith-card', 'pick-team',
+    'timer/start', 'timer/extend', 'timer/cancel', 'timer/resume', 'rapid/points', 'rapid/undo',
+    'finish-round', 'end-round', 'end-quiz', 'tiebreak/start', 'tiebreak/award', 'tiebreak/undo',
+    'tiebreak/cancel', 'correct-score', 'rename-seat',
+  ]);
+
+  let lastUndoLabel = null;
+
   const ADMIN_ACTIONS = {
     'start-round': () => engine.startRound(state),
     'round-timer': (p) => engine.setRoundTimer(state, rounds, { enabled: p.enabled, seconds: p.seconds }),
@@ -228,16 +272,20 @@ function createQuizServer(options = {}) {
     judge: (p) => engine.judge(state, { seat: p.seat, correct: p.correct }),
     'no-answer': (p) => engine.noAnswer(state, { seat: p.seat }),
     undo: (p) => engine.undoJudge(state, { seat: p.seat }),
+    'undo-last': () => { lastUndoLabel = engine.undoLast(state, Date.now()); },
     reveal: () => engine.reveal(state),
     'next-question': (p, now) => engine.nextQuestion(state, rounds, now),
     'next-round': () => engine.nextRound(state, rounds),
+    'go-to-round': (p) => engine.goToRound(state, rounds, { round: p.round }),
     'faith-card': (p) => engine.setFaithCard(state, rounds, { seat: p.seat, armed: p.armed }),
     'pick-team': (p, now) => engine.pickTeam(state, { seat: p.seat }, rounds, now),
     'timer/start': (p, now) => engine.startTimer(state, rounds, { seconds: p.seconds }, now),
     'timer/extend': (p, now) => engine.extendTimer(state, now),
+    'timer/resume': (p, now) => engine.resumeTimer(state, now),
     'timer/cancel': () => engine.cancelTimer(state),
     'rapid/points': (p) => engine.rapidPoints(state, { seat: p.seat, delta: p.delta }),
     'rapid/undo': () => engine.rapidUndo(state),
+    'correct-score': (p) => engine.correctScore(state, { seat: p.seat, delta: p.delta }),
     'finish-round': () => engine.finishRound(state, rounds),
     'end-round': () => engine.endRoundNow(state, rounds),
     'end-quiz': () => engine.endQuizNow(state),
@@ -249,6 +297,10 @@ function createQuizServer(options = {}) {
     'release-seat': (p) => {
       engine.releaseSeat(state, { seat: p.seat });
       kickTeamSeat(p.seat, 'released');
+    },
+    'replace-laptop': (p) => {
+      engine.replaceLaptop(state, { seat: p.seat });
+      kickTeamSeat(p.seat, 'replaced');
     },
     reset: () => {
       engine.reset(state);
@@ -400,6 +452,10 @@ function createQuizServer(options = {}) {
       else serveFile(res, publicDir, 'admin.html', method);
       return true;
     }
+    if (pathname === '/screen' || pathname === '/screen/') {
+      serveFile(res, publicDir, 'screen.html', method);
+      return true;
+    }
     if (pathname.startsWith('/css/') || pathname.startsWith('/js/') || pathname.startsWith('/fonts/')) {
       serveFile(res, publicDir, pathname.slice(1), method);
       return true;
@@ -451,6 +507,9 @@ function createQuizServer(options = {}) {
       }
       return openStream(req, res, { role: 'team', seat, token, res: null });
     }
+    if (role === 'audience') {
+      return openStream(req, res, { role: 'audience', res: null });
+    }
     return sendError(res, 400, 'Unknown stream role.');
   }
 
@@ -461,7 +520,9 @@ function createQuizServer(options = {}) {
       const handler = ADMIN_ACTIONS[action];
       if (!handler) return sendError(res, 404, 'Unknown admin action.');
       const payload = await readJsonBody(req);
-      apply((now) => handler(payload, now));
+      lastUndoLabel = null;
+      apply((now) => handler(payload, now), SNAPSHOT_ACTIONS.has(action) ? action : null);
+      if (action === 'undo-last') return sendJson(res, 200, { ok: true, undone: lastUndoLabel });
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/join') {
@@ -473,6 +534,19 @@ function createQuizServer(options = {}) {
           { seat: payload.seat, teamName: payload.teamName, captain: payload.captain },
           () => crypto.randomBytes(24).toString('hex')
         );
+        token = team.token;
+      });
+      return sendJson(res, 200, {
+        seat: payload.seat,
+        token,
+        view: engine.teamView(state, rounds, payload.seat, Date.now()),
+      });
+    }
+    if (pathname === '/api/rejoin') {
+      const payload = await readJsonBody(req);
+      let token = null;
+      apply(() => {
+        const team = engine.rejoin(state, { seat: payload.seat }, () => crypto.randomBytes(24).toString('hex'));
         token = team.token;
       });
       return sendJson(res, 200, {
@@ -511,6 +585,9 @@ function createQuizServer(options = {}) {
       if (serveStatic(req, res, method, pathname)) return;
       if (method === 'GET' && pathname === '/api/public') {
         return sendJson(res, 200, engine.publicView(state));
+      }
+      if (method === 'GET' && pathname === '/api/audience') {
+        return sendJson(res, 200, audiencePayload(Date.now()));
       }
       if (method === 'GET' && pathname === '/api/events') {
         return handleEvents(req, res, url);
@@ -638,8 +715,14 @@ function printBanner(quiz) {
   } else {
     for (const url of urls) console.log(`    ${url}`);
   }
+  console.log('  Audience screen (open on the projector, or any laptop on the same Wi-Fi):');
+  if (urls.length === 0) {
+    console.log(`    http://localhost:${quiz.port}/screen`);
+  } else {
+    for (const url of urls) console.log(`    ${url.replace(/\/$/, '')}/screen`);
+  }
   console.log('');
-  console.log('  Keep this window open during the quiz. Press Ctrl+C to stop.');
+  console.log('  Keep this window open - closing it stops the quiz. Press Ctrl+C to stop.');
   console.log('');
 }
 
@@ -671,6 +754,17 @@ async function main() {
     return;
   }
   printBanner(quiz);
+  // Normal double-click start only (main never runs inside tests): open the
+  // Quizmaster console on the port the server actually got.
+  if (process.platform === 'win32') {
+    console.log('  Opening the Quizmaster page in your browser...');
+    console.log('');
+    const opener = spawn('cmd', ['/c', 'start', '', `http://127.0.0.1:${quiz.port}/admin`], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    opener.unref();
+  }
 }
 
 if (require.main === module) {

@@ -2,6 +2,7 @@
 
 // Quizmaster console for the Gospel of Matthew Bible Quiz.
 // Available only on the Quizmaster laptop (the server rejects other machines).
+// Step 3 layout: one instruction, one main button, rare controls under "More options".
 
 (function () {
   const ROMAN = ['0', 'I', 'II', 'III', 'IV', 'V'];
@@ -15,10 +16,16 @@
   let stream = null;
   let busy = false;
   let notice = null; // { kind: 'error', text }
-  let modal = null; // { title, body, confirmLabel, danger, onConfirm }
+  let modal = null; // { title, body, confirmLabel, danger, requireText, onConfirm }
   let renameDraft = {}; // seat -> { teamName, captain }
   let timerDraft = { key: '', value: '' };
-  let barCollapsed = false;
+  let rapidDraft = {}; // seat -> typed points text, survives live updates
+  let timerConfigDraft = { key: '', enabled: null, seconds: {} };
+  let correctionOpen = false;
+  let correctionDraft = { seat: 0, delta: '' };
+  let moreOpen = false;
+  let renameSeatOpen = null;
+  let otherPointsOpen = {}; // seat -> bool (Rapid Fire "Other points")
   let lastStateKey = '';
 
   // ---------- Small helpers ----------
@@ -104,6 +111,18 @@
     return ok;
   }
 
+  // Ignore a second press of the SAME main button within one second so a
+  // double-click cannot skip a question. A different main action that follows
+  // (e.g. "Show the answer" then "Next question") is allowed straight away.
+  let lastMain = { label: '', time: 0 };
+  function guardedMain(label) {
+    const now = Date.now();
+    if (busy) return false;
+    if (lastMain.label === label && now - lastMain.time < 1000) return false;
+    lastMain = { label, time: now };
+    return true;
+  }
+
   // ---------- Confirm dialog ----------
 
   function openConfirm(opts) {
@@ -124,9 +143,11 @@
     }
     root.textContent = '';
     if (!modal) return;
+    let typeInput = null;
     const confirmBtn = h('button', {
       class: 'btn ' + (modal.danger ? 'btn-bad' : 'btn-burgundy'),
       type: 'button',
+      disabled: Boolean(modal.requireText),
       on: {
         click: () => {
           const m = modal;
@@ -135,6 +156,18 @@
         },
       },
     }, modal.confirmLabel || 'Confirm');
+    if (modal.requireText) {
+      typeInput = h('input', {
+        class: 'text-input modal-type-input',
+        type: 'text',
+        autocomplete: 'off',
+        'aria-label': 'Type ' + modal.requireText + ' to confirm',
+        placeholder: 'Type ' + modal.requireText,
+        on: {
+          input: (e) => { confirmBtn.disabled = e.target.value.trim() !== modal.requireText; },
+        },
+      });
+    }
     const cancelBtn = h('button', {
       class: 'btn btn-ghost',
       type: 'button',
@@ -151,9 +184,11 @@
       h('div', { class: 'modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': modal.title },
         h('h2', null, modal.title),
         h('p', null, modal.body),
+        typeInput,
         h('div', { class: 'modal-actions' }, cancelBtn, confirmBtn)));
     root.appendChild(backdrop);
-    (modal.danger ? cancelBtn : confirmBtn).focus();
+    if (typeInput) typeInput.focus();
+    else (modal.danger ? cancelBtn : confirmBtn).focus();
   }
 
   document.addEventListener('keydown', (e) => {
@@ -175,13 +210,13 @@
       v.current ? v.current.stage : '',
       v.current ? v.current.status : '',
       v.current ? v.current.address : '',
-      v.current && v.current.seats ? v.current.seats.map((s) => s.status).join(',') : '',
+      v.current && v.current.timedOut ? 'timeout' : '',
     ].join('|');
     if (key !== lastStateKey) {
       lastStateKey = key;
       if (notice) notice = null;
-      const chip = phaseChip();
-      if (chip && chip !== announcer.textContent) announcer.textContent = chip;
+      const info = momentInfo();
+      if (info && info.text !== announcer.textContent) announcer.textContent = info.text;
     }
     render();
   }
@@ -217,155 +252,390 @@
     };
   }
 
-  // ---------- Labels ----------
+  // ---------- Plain-word labels ----------
 
-  function stageName(stage) {
-    const map = {
-      clue1: 'Clue 1 (riddle)',
-      clue2: 'Clue 2 (emoji clue)',
-      letters: 'Jumbled letters',
-      clue: 'Jumbled letters + clue',
-      saying: 'Jumbled saying',
-      buzzing: 'Buzzers',
-      answering: 'Answer',
-      open: 'Picture',
-      hint: 'Picture + hint',
-      options: 'Four options',
-    };
-    return map[stage] || stage;
+  function teamLabelOf(seat) {
+    const team = view.teams.find((t) => t.seat === seat);
+    return team ? team.label : '?';
   }
 
-  function kindLabel(kind) {
-    switch (kind) {
-      case 'place': return 'Pehchaan Kahan — place';
-      case 'word': return 'Unscramble — word';
-      case 'saying': return 'Unscramble — saying';
-      case 'reference': return 'Fastest Finger First';
-      case 'visual': return 'Visual Round';
-      default: return kind;
+  function teamNameOf(seat) {
+    const team = view.teams.find((t) => t.seat === seat);
+    return team ? 'Team ' + team.label + (team.name ? ' — ' + team.name : '') : 'Team ?';
+  }
+
+  function stageReadText(cur) {
+    switch (cur.kind) {
+      case 'place':
+        return cur.stage === 'clue2' ? 'Team ' + teamLabelOf(cur.address) + ' is trying again with the emoji clue.'
+          : 'Read the riddle aloud. Team ' + teamLabelOf(cur.address) + ' is answering.';
+      case 'word':
+        return cur.stage === 'clue' ? 'Team ' + teamLabelOf(cur.address) + ' is trying again with the Bible reference.'
+          : 'Read the jumbled letters aloud. Team ' + teamLabelOf(cur.address) + ' is answering.';
+      case 'saying':
+        return 'Read the jumbled saying aloud. Team ' + teamLabelOf(cur.address) + ' is answering.';
+      case 'visual':
+        if (cur.stage === 'hint') return 'Team ' + teamLabelOf(cur.address) + ' is trying again with the hint.';
+        if (cur.stage === 'options') return 'Team ' + teamLabelOf(cur.address) + ' is choosing from the four options.';
+        return 'Read the question aloud. Team ' + teamLabelOf(cur.address) + ' is answering.';
+      default:
+        return 'Team ' + teamLabelOf(cur.address) + ' is answering.';
     }
   }
 
-  function stepLabel(cur) {
-    if (cur.kind === 'reference') {
-      if (cur.stage === 'buzzing') return 'Buzzers open';
-      if (cur.stage === 'answering') return 'Buzz winner answers aloud';
+  // The next clue a Wrong verdict unlocks, with its button label and points.
+  function nextClueFor(cur) {
+    if (cur.kind === 'place' && cur.stage === 'clue1') {
+      return { action: 'release-clue', label: 'Show the emoji clue', points: 5, phrase: 'Show the emoji clue so Team ' + teamLabelOf(cur.address) + ' can try again for 5 points.' };
     }
-    if (cur.stage === 'answering') return 'Typed answer';
-    return stageName(cur.stage);
+    if (cur.kind === 'word' && cur.stage === 'letters') {
+      return { action: 'release-clue', label: 'Show the Bible reference', points: 5, phrase: 'Show the Bible reference so Team ' + teamLabelOf(cur.address) + ' can try again for 5 points.' };
+    }
+    if (cur.kind === 'visual' && cur.stage === 'open') {
+      return { action: 'show-hint', label: 'Show the hint', points: 5, phrase: 'Show the hint so Team ' + teamLabelOf(cur.address) + ' can try again for 5 points.' };
+    }
+    if (cur.kind === 'visual' && cur.stage === 'hint') {
+      return { action: 'show-options', label: 'Show the four options', points: 2, phrase: 'Show the four options so Team ' + teamLabelOf(cur.address) + ' can try again for 2 points.' };
+    }
+    return null;
   }
 
-  function statusWord(status) {
-    if (status === 'answering') return 'Waiting for answer';
-    if (status === 'pending') return 'Answer submitted';
-    if (status === 'correct') return 'Correct';
-    if (status === 'missed') return 'Missed';
-    return 'Ready';
+  function upcomingOwner() {
+    return view.upcoming && view.upcoming.team ? view.upcoming.team : null;
   }
 
-  function statusPillClass(status) {
-    if (status === 'correct') return 'pill-good';
-    if (status === 'missed') return 'pill-bad';
-    if (status === 'pending') return 'pill-gold';
-    return 'pill-grey';
-  }
-
-  function seatSummary(cur) {
-    const counts = { correct: 0, missed: 0, pending: 0, answering: 0 };
-    for (const slot of cur.seats) counts[slot.status] = (counts[slot.status] || 0) + 1;
-    const bits = [];
-    if (counts.correct) bits.push(counts.correct + ' correct');
-    if (counts.pending) bits.push(counts.pending + ' to check');
-    if (counts.missed) bits.push(counts.missed + ' missed');
-    if (counts.answering) bits.push(counts.answering + ' answering');
-    return bits.join(' · ') || 'Ready';
-  }
-
-  function anySeatMissed(cur) {
-    return cur.seats.some((s) => s.status === 'missed');
-  }
-
-  function phaseChip() {
-    if (!view) return 'Connecting…';
+  // One instruction + one main button for every moment of the quiz.
+  function momentInfo() {
+    if (!view) return { text: 'Connecting to the quiz server…', main: null };
     const round = view.round;
     switch (view.phase) {
-      case 'lobby': return 'Lobby';
-      case 'round-intro': return 'Round ' + roman(round.number) + ' — ' + round.title + ' · Ready';
+      case 'lobby': {
+        const joined = view.teams.filter((t) => t.joined).length;
+        return {
+          text: 'Ask each team to open the address shown and join. ' + joined + ' of 4 are ready.',
+          main: joined === 4 ? { label: 'Start the quiz', action: 'start-round' } : null,
+        };
+      }
+      case 'round-intro': {
+        const owner = upcomingOwner();
+        const first = view.upcoming;
+        const text = owner
+          ? 'Introduce Round ' + roman(round.number) + '. Team ' + owner + ' goes first. Does Team ' + owner + ' want to play a Faith Card?'
+          : 'Introduce Round ' + roman(round.number) + '. Any team can buzz first. Does any team want to play a Faith Card?';
+        return { text, main: { label: 'Show question ' + (first ? first.index : 1), action: 'begin-question' } };
+      }
       case 'question': {
         const cur = view.current;
-        let txt = 'Round ' + roman(round.number) + ' · Q' + (view.qIndex + 1) + '/' + round.count;
-        if (cur) {
-          if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) txt += ' · Buzzers open';
-          else if (cur.seats) txt += ' · ' + seatSummary(cur);
-          else if (cur.status === 'correct') txt += ' · Correct';
-          else if (cur.status === 'missed') txt += ' · Missed';
-          else if (cur.status === 'pending') txt += ' · Submitted';
-          else txt += ' · ' + stepLabel(cur);
+        if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) {
+          return { text: 'Read the verse aloud, then wait for a team to buzz.', main: { label: 'Nobody knows: show the answer', action: 'reveal' } };
         }
-        return txt;
+        if (cur.kind === 'reference' && cur.stage === 'answering' && cur.status === 'answering' && !cur.timedOut) {
+          return { text: 'Team ' + teamLabelOf(cur.address) + ' buzzed first. Ask them for the Bible reference.', main: null };
+        }
+        const L = teamLabelOf(cur.address);
+        if (cur.timedOut && cur.status === 'answering') {
+          return { text: "Time's up. Did Team " + L + ' give the right answer?', main: null };
+        }
+        if (cur.status === 'pending') {
+          return { text: 'Team ' + L + ' has answered. Is it right?', main: null };
+        }
+        if (cur.status === 'answering') {
+          return { text: stageReadText(cur), main: null };
+        }
+        if (cur.status === 'missed') {
+          const clue = nextClueFor(cur);
+          if (clue) return { text: 'Not correct. ' + clue.phrase, main: { label: clue.label, action: clue.action } };
+          return { text: 'Show everyone the answer.', main: { label: 'Show the answer', action: 'reveal' } };
+        }
+        if (cur.status === 'correct') {
+          return { text: 'Show everyone the answer.', main: { label: 'Show the answer', action: 'reveal' } };
+        }
+        return { text: 'Give the answering team a verdict: Correct or Wrong.', main: null };
       }
-      case 'revealed': return 'Round ' + roman(round.number) + ' · Q' + (view.qIndex + 1) + '/' + round.count + ' · Revealed';
-      case 'round-summary': return 'Round ' + roman(round.number) + ' · Summary';
-      case 'rapid-fire': return 'Round V · Rapid Fire';
-      case 'tiebreak': return 'Tie-break';
-      case 'final': return view.winner != null ? 'Final result' : 'Final standings';
-      default: return view.phase;
+      case 'revealed': {
+        const last = view.qIndex >= round.count - 1;
+        if (last) {
+          return { text: 'Read out the answer. That was the last question of this round.', main: { label: 'Show the scores', action: 'finish-round' } };
+        }
+        const owner = upcomingOwner();
+        const text = owner
+          ? 'Read out the answer. Team ' + owner + ' is next. Does Team ' + owner + ' want to play a Faith Card?'
+          : 'Read out the answer. Next any team can buzz. Does any team want to play a Faith Card?';
+        return { text, main: { label: 'Next question', action: 'next-question' } };
+      }
+      case 'round-summary': {
+        const next = view.rounds[view.roundIndex + 1];
+        const text = next
+          ? 'Read out the scores. Round ' + roman(next.round) + ' is next.'
+          : 'Read out the scores. Round V — Rapid Fire is next.';
+        const label = next ? 'Go to Round ' + roman(next.round) : 'Go to Round V — Rapid Fire';
+        return { text, main: { label, action: 'next-round' } };
+      }
+      case 'rapid-fire':
+        return { text: "Ask your questions aloud. Tap a team's button to add points.", main: { label: 'Finish and show the winner', action: 'finish-round', confirm: 'rapid' } };
+      case 'final': {
+        const outcome = finalOutcome();
+        if (outcome.kind === 'tied' && !view.tiebreak) {
+          return { text: 'Teams ' + outcome.labels.join(' and ') + ' are tied. Ask each one a question.', main: { label: 'Start the tie-break', action: 'tiebreak/start' } };
+        }
+        if (outcome.kind === 'winner') {
+          return { text: 'Announce the winner: Team ' + outcome.label + '!', main: null };
+        }
+        return { text: 'The quiz is complete.', main: null };
+      }
+      case 'tiebreak': {
+        const tb = view.tiebreak;
+        return { text: 'Ask Team ' + (tb ? tb.currentLabel : '?') + ' one question.', main: null };
+      }
+      default:
+        return { text: '…', main: null };
     }
   }
 
   // ---------- Page shell ----------
 
+  function headerContext() {
+    if (!view) return 'Connecting…';
+    const round = view.round;
+    switch (view.phase) {
+      case 'lobby': {
+        const joined = view.teams.filter((t) => t.joined).length;
+        return 'Teams joining — ' + joined + ' of 4 ready';
+      }
+      case 'round-intro': return 'Round ' + roman(round.number) + ' — ' + round.title;
+      case 'question':
+      case 'revealed': return 'Round ' + roman(round.number) + ' — ' + round.title + '  ·  Question ' + (view.qIndex + 1) + ' of ' + round.count;
+      case 'round-summary': return 'Round ' + roman(round.number) + ' — complete';
+      case 'rapid-fire': return 'Round V — Rapid Fire';
+      case 'tiebreak': return 'Sudden-death tie-break';
+      case 'final': return 'Final result';
+      default: return '';
+    }
+  }
+
   function adminHeader() {
-    return h('header', { class: 'admin-header' },
-      h('div', { class: 'brand' },
-        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '✝'),
-        h('div', null,
-          h('div', { class: 'brand-title' }, 'Quizmaster Console'),
-          h('div', { class: 'brand-sub' }, 'Gospel of Matthew Bible Quiz'))),
-      h('span', { class: 'spacer' }),
-      h('span', { class: 'phase-chip', text: phaseChip() }),
-      h('span', { class: 'conn-dot' + (connLost ? ' offline' : ''), text: connLost ? 'Reconnecting…' : 'Live' }),
-      h('button', {
-        class: 'btn btn-ghost btn-sm',
+    const cur = view && view.phase === 'question' ? view.current : null;
+    const bits = [];
+    if (cur && cur.timer) {
+      bits.push(timerReadout(cur.timer));
+      bits.push(h('button', {
+        class: 'btn btn-ghost btn-sm header-plus',
         type: 'button',
         disabled: busy,
-        on: { click: confirmReset },
-      }, 'Reset quiz'));
+        'aria-label': 'Add 15 seconds to the countdown',
+        on: { click: () => act('timer/extend') },
+      }, '+15 sec'));
+    } else if (cur && cur.timedOut) {
+      bits.push(h('span', { class: 'header-timesup' }, "⏰ Time's up"));
+    }
+    return h('header', { class: 'admin-header' },
+      h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '✝'),
+      h('span', { class: 'admin-context', text: headerContext() }),
+      h('span', { class: 'spacer' }),
+      bits,
+      h('span', { class: 'conn-dot' + (connLost ? ' offline' : ''), text: connLost ? 'Reconnecting…' : 'Live' }));
+  }
+
+  function disconnectBanners() {
+    const list = [];
+    if (connLost) {
+      list.push(h('div', { class: 'banner banner-warn disconnect-banner', role: 'alert' },
+        'This laptop lost contact with the quiz server. Check that the black server window is still open. Retrying…'));
+    }
+    if (view && view.phase !== 'lobby') {
+      const offline = view.teams.filter((t) => t.joined && !t.online && !t.awaitingLaptop);
+      if (offline.length === 1) {
+        list.push(h('div', { class: 'banner banner-warn disconnect-banner', role: 'alert' },
+          "Team " + offline[0].label + "'s laptop is disconnected. Check its Wi-Fi."));
+      } else if (offline.length > 1) {
+        list.push(h('div', { class: 'banner banner-warn disconnect-banner', role: 'alert' },
+          'The laptops of Teams ' + offline.map((t) => t.label).join(' and ') + ' are disconnected. Check their Wi-Fi.'));
+      }
+      const waiting = view.teams.filter((t) => t.awaitingLaptop);
+      for (const team of waiting) {
+        list.push(h('div', { class: 'banner banner-info disconnect-banner' },
+          'Team ' + team.label + ' is waiting for a new laptop. On the new laptop, open the quiz address and tap "Team ' + team.label + ' — ' + (team.name || '') + ' · tap to continue".'));
+      }
+    }
+    return list;
+  }
+
+  function faithInlineButtons() {
+    if (!view || (view.phase !== 'round-intro' && view.phase !== 'revealed')) return [];
+    const buttons = [];
+    for (const team of view.teams) {
+      if (!team.canArmFaith) continue;
+      buttons.push(h('button', {
+        class: 'btn faith-inline ' + (team.faithArmed ? 'btn-good' : 'btn-gold'),
+        type: 'button',
+        disabled: busy,
+        'aria-label': team.faithArmed ? 'Cancel the Faith Card played by Team ' + team.label : 'Team ' + team.label + ' plays a Faith Card',
+        on: { click: () => act('faith-card', { seat: team.seat, armed: !team.faithArmed }) },
+      }, team.faithArmed
+        ? '✓ Team ' + team.label + "'s Faith Card is played — press to cancel"
+        : 'Team ' + team.label + ' plays a Faith Card (' + team.faithCards + ' left)'));
+    }
+    return buttons;
+  }
+
+  function instructionBar() {
+    const info = momentInfo();
+    const bar = h('div', { class: 'instruction-bar' },
+      h('span', { class: 'instruction-label' }, 'DO THIS NOW:'),
+      h('span', { class: 'instruction-text', text: info.text }));
+    const faith = faithInlineButtons();
+    if (faith.length) bar.appendChild(h('span', { class: 'instruction-faith' }, faith));
+    return bar;
+  }
+
+  function mainButton() {
+    const info = momentInfo();
+    if (!info.main) return h('span', { class: 'main-placeholder' });
+    const m = info.main;
+    return h('button', {
+      class: 'btn btn-burgundy btn-main',
+      type: 'button',
+      disabled: busy,
+      on: {
+        click: () => {
+          if (!guardedMain(m.label)) return;
+          if (m.confirm === 'rapid') confirmFinishRapid();
+          else act(m.action, m.payload);
+        },
+      },
+    }, m.label);
+  }
+
+  function footer() {
+    return h('footer', { class: 'admin-footer' },
+      h('button', {
+        class: 'btn btn-ghost btn-foot',
+        type: 'button',
+        disabled: busy || !view.canUndoLast,
+        title: (view.canUndoLast ? 'Undo: ' + (view.lastHistoryLabel || 'last step') : 'Nothing to undo yet')
+          + (view.historyCount ? ' (' + view.historyCount + ' steps kept)' : ''),
+        on: { click: () => act('undo-last') },
+      }, 'Undo last step'),
+      h('button', {
+        class: 'btn btn-ghost btn-foot',
+        type: 'button',
+        'aria-expanded': moreOpen ? 'true' : 'false',
+        on: { click: () => { moreOpen = !moreOpen; render(); } },
+      }, 'More options'),
+      h('span', { class: 'spacer' }),
+      mainButton());
+  }
+
+  function scoreStrip() {
+    const strip = h('div', { class: 'score-strip', 'aria-label': 'Team scores' });
+    const cur = view.phase === 'question' ? view.current : null;
+    const tbCurrent = view.tiebreak && view.phase === 'tiebreak' ? view.tiebreak.current : null;
+    for (const team of view.teams) {
+      const isTurn = (cur && cur.address === team.seat) || tbCurrent === team.seat;
+      const dotClass = team.awaitingLaptop ? 'offline' : (team.online ? 'online' : (team.joined ? 'offline' : ''));
+      const cell = h('div', { class: 'score-cell' + (isTurn ? ' is-turn' : '') },
+        h('span', { class: 'status-dot ' + dotClass, 'aria-hidden': 'true' }),
+        h('span', { class: 'score-name', text: team.label + (team.name ? ' · ' + team.name : '') }),
+        isTurn ? h('span', { class: 'score-turn' }, '(answering)') : null,
+        h('span', { class: 'score-total', text: String(team.total) }));
+      strip.appendChild(cell);
+    }
+    return strip;
+  }
+
+  // The page is rebuilt on every server update; remember where the Quizmaster
+  // was typing so the cursor, selection and focus survive the rebuild.
+  function captureFocus() {
+    const el = document.activeElement;
+    if (!el || !app.contains(el)) return null;
+    const snap = {
+      tag: el.tagName,
+      id: el.id || '',
+      label: el.getAttribute('aria-label') || '',
+      text: el.textContent,
+    };
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      try {
+        snap.selStart = el.selectionStart;
+        snap.selEnd = el.selectionEnd;
+      } catch (err) {
+        // some input types (e.g. number) do not expose a selection
+      }
+    }
+    return snap;
+  }
+
+  function restoreFocus(snap) {
+    if (!snap) return;
+    const candidates = app.querySelectorAll(snap.tag.toLowerCase());
+    for (const el of candidates) {
+      if (el.disabled) continue;
+      let match = false;
+      if (snap.id && el.id === snap.id) match = true;
+      else if (snap.label && el.getAttribute('aria-label') === snap.label) match = true;
+      else if (snap.tag === 'BUTTON' && el.textContent === snap.text) match = true;
+      if (!match) continue;
+      el.focus({ preventScroll: true });
+      if (snap.selStart != null && typeof el.setSelectionRange === 'function') {
+        try {
+          el.setSelectionRange(snap.selStart, snap.selEnd);
+        } catch (err) {
+          // input type may not support a selection
+        }
+      }
+      return;
+    }
   }
 
   function render() {
+    const focus = captureFocus();
     app.textContent = '';
-    app.appendChild(adminHeader());
-    const main = h('main', { class: 'admin-main' });
-    app.appendChild(main);
+    const shell = h('div', { class: 'admin-shell' });
+    app.appendChild(shell);
+    shell.appendChild(adminHeader());
+    const banners = h('div', { class: 'admin-banners' });
+    for (const banner of disconnectBanners()) banners.appendChild(banner);
     if (notice) {
-      main.appendChild(h('div', {
-        class: 'banner banner-error',
-        role: 'alert',
-        text: notice.text,
-      }));
+      banners.appendChild(h('div', { class: 'banner banner-error disconnect-banner', role: 'alert', text: notice.text }));
     }
+    shell.appendChild(banners);
     if (!view) {
-      main.appendChild(h('section', { class: 'card' },
-        h('p', { class: 'muted', text: connLost ? 'Connection to the quiz server was lost. Retrying…' : 'Connecting to the quiz server…' })));
+      shell.appendChild(h('div', { class: 'admin-content' },
+        h('section', { class: 'card' },
+          h('p', { class: 'muted', text: connLost ? 'Connection to the quiz server was lost. Retrying…' : 'Connecting to the quiz server…' }))));
+      updateCountdowns();
+      restoreFocus(focus);
       return;
     }
+    shell.appendChild(instructionBar());
+    const content = h('main', { class: 'admin-content' });
+    shell.appendChild(content);
     switch (view.phase) {
-      case 'lobby': buildLobby(main); break;
-      case 'round-intro': buildRoundIntro(main); break;
-      case 'question': buildQuestion(main, false); break;
-      case 'revealed': buildQuestion(main, true); break;
-      case 'round-summary': buildRoundSummary(main); break;
-      case 'rapid-fire': buildRapidFire(main); break;
-      case 'final': buildFinal(main); break;
-      case 'tiebreak': buildTiebreak(main); break;
+      case 'lobby': buildLobby(content); break;
+      case 'round-intro': buildRoundIntro(content); break;
+      case 'question': buildQuestion(content, false); break;
+      case 'revealed': buildQuestion(content, true); break;
+      case 'round-summary': buildRoundSummary(content); break;
+      case 'rapid-fire': buildRapidFire(content); break;
+      case 'final': buildFinal(content); break;
+      case 'tiebreak': buildTiebreak(content); break;
       default:
-        main.appendChild(h('section', { class: 'card' }, h('p', { class: 'muted', text: 'Unknown phase: ' + view.phase })));
+        content.appendChild(h('section', { class: 'card' }, h('p', { class: 'muted', text: 'Unknown stage of the quiz.' })));
     }
+    if (view.phase !== 'lobby') shell.appendChild(scoreStrip());
+    shell.appendChild(footer());
+    if (moreOpen) app.appendChild(moreDrawer());
     updateCountdowns();
+    restoreFocus(focus);
   }
 
   function timerReadout(timer) {
+    if (timer.paused) {
+      return h('span', {
+        class: 'timer-readout is-paused',
+        text: 'Paused ' + formatDuration(Math.max(0, timer.remainingMs || 0)),
+      });
+    }
     const localDeadline = timer.endsAt - clockOffset;
     const remaining = timer.remainingMs != null ? timer.remainingMs : localDeadline - Date.now();
     return h('span', {
@@ -387,45 +657,36 @@
     return wrap;
   }
 
-  // stage is the live step of the question on screen; null/undefined means the
-  // question is not being answered right now (preview or reveal), so show all.
+  // stage is the live step of the question on screen; null means preview or
+  // reveal, so show every clue.
   function questionDetails(q, stage) {
     const box = h('div', { class: 'q-block' });
-    const bits = [];
-    if (q.team) bits.push('All four teams answer · Clean Sweep counts for Team ' + q.team);
-    if (q.kind === 'reference') bits.push('All teams buzz');
-    if (q.set) bits.push(q.set === 'miracle' ? 'Miracle' : 'Parable');
-    if (q.type) bits.push(q.type);
-    if (q.id) bits.push(q.id);
-    box.appendChild(h('p', { class: 'muted', text: bits.join(' · ') }));
-
     if (q.kind === 'place') {
-      box.appendChild(h('h3', null, 'Riddle — Clue 1 (10 points)'));
+      box.appendChild(h('h3', null, 'Riddle — 10 points'));
       box.appendChild(h('p', { class: 'riddle', text: q.clue1 }));
-      box.appendChild(h('h3', null, 'Emoji clue — Clue 2 (5 points)'));
       if (stage == null || stage === 'clue2') {
+        box.appendChild(h('h3', null, 'Emoji clue — 5 points'));
         box.appendChild(h('div', { class: 'emoji-clue', role: 'img', 'aria-label': 'Emoji clue for the Quizmaster', text: q.clue2Emoji }));
         if (q.clue2Text) box.appendChild(h('p', { class: 'muted', text: 'Emoji description: ' + q.clue2Text }));
       } else {
-        box.appendChild(h('p', { class: 'muted', text: 'Hidden while teams answer the riddle. It appears here and on every team screen once you press “Release emoji clue (Clue 2)” after a wrong or unanswered first answer.' }));
+        box.appendChild(h('p', { class: 'muted', text: 'The emoji clue stays hidden until you press "Show the emoji clue" after a Wrong verdict.' }));
       }
     } else if (q.kind === 'word') {
-      box.appendChild(h('h3', null, 'Jumbled letters (10 points)'));
+      box.appendChild(h('h3', null, 'Jumbled letters — 10 points'));
       box.appendChild(letterTiles(q.letters));
       if (q.clue) {
         if (stage == null || stage === 'clue') {
-          box.appendChild(h('div', { class: 'clue-box' },
-            h('strong', null, 'Clue (5 points): '),
-            q.clue));
+          box.appendChild(h('div', { class: 'clue-box' }, h('strong', null, 'Bible reference — 5 points: '), q.clue));
         } else {
-          box.appendChild(h('p', { class: 'muted', text: 'Clue (5 points): hidden while teams unscramble. It appears here and on every team screen once you press “Release Bible-reference clue” after a wrong or unanswered first answer.' }));
+          box.appendChild(h('p', { class: 'muted', text: 'The Bible reference stays hidden until you press "Show the Bible reference" after a Wrong verdict.' }));
         }
       }
     } else if (q.kind === 'saying') {
-      box.appendChild(h('h3', null, 'Jumbled saying (10 points)'));
+      box.appendChild(h('h3', null, 'Jumbled saying — 10 points'));
       box.appendChild(h('p', { class: 'jumbled', text: q.jumbled }));
+      box.appendChild(h('p', { class: 'card-note' }, 'Saying — one attempt. No clue after a Wrong verdict; the answer is revealed instead.'));
     } else if (q.kind === 'reference') {
-      box.appendChild(h('h3', null, 'Saying to read aloud (10 points)'));
+      box.appendChild(h('h3', null, 'Verse to read aloud — 10 points'));
       box.appendChild(h('blockquote', { class: 'quote', text: q.quote }));
       if (q.source) box.appendChild(h('p', { class: 'muted', text: 'Source: ' + q.source }));
     } else if (q.kind === 'visual') {
@@ -434,11 +695,10 @@
       const hintOpen = stage == null || stage === 'hint' || stage === 'options';
       const optionsOpen = stage == null || stage === 'options';
       if (q.hint && hintOpen) {
-        box.appendChild(h('div', { class: 'clue-box' },
-          h('strong', null, 'Hint (5 points): '),
-          q.hint));
+        box.appendChild(h('div', { class: 'clue-box' }, h('strong', null, 'Hint — 5 points: '), q.hint));
       }
       if (Array.isArray(q.options) && optionsOpen) {
+        box.appendChild(h('h3', null, 'Four options — 2 points'));
         const list = h('ul', { class: 'options-key', 'aria-label': 'Four options' });
         q.options.forEach((text, i) => {
           list.appendChild(h('li', { class: i === q.correctIndex ? 'correct-option' : null },
@@ -446,13 +706,12 @@
             h('span', { text }),
             i === q.correctIndex ? h('span', { class: 'pill pill-good' }, '✓ Correct') : null));
         });
-        box.appendChild(h('h3', null, 'Options (2 points)'));
         box.appendChild(list);
       }
       if (!hintOpen) {
-        box.appendChild(h('p', { class: 'muted', text: 'Hint and four options are hidden while teams answer. They appear here and on every team screen once you press “Show hint” / “Show 4 options” after a wrong or unanswered answer.' }));
+        box.appendChild(h('p', { class: 'muted', text: 'The hint and four options stay hidden until you press "Show the hint" and "Show the four options" after Wrong verdicts.' }));
       } else if (!optionsOpen) {
-        box.appendChild(h('p', { class: 'muted', text: 'The four options stay hidden until you press “Show 4 options” after a wrong or unanswered hint answer.' }));
+        box.appendChild(h('p', { class: 'muted', text: 'The four options stay hidden until you press "Show the four options" after a Wrong verdict on the hint.' }));
       }
     }
     return box;
@@ -460,7 +719,7 @@
 
   function answerKey(q) {
     const key = h('div', { class: 'answer-key' },
-      h('div', { class: 'ak-label' }, 'Answer key — Quizmaster only'),
+      h('div', { class: 'ak-label' }, 'Answer — only you can see this'),
       h('div', { class: 'ak-answer', text: q.answer }));
     if (Array.isArray(q.accepted) && q.accepted.length) {
       key.appendChild(h('div', { class: 'ak-row' }, h('strong', null, 'Accepted: '), q.accepted.join('  ·  ')));
@@ -470,18 +729,6 @@
       key.appendChild(h('div', { class: 'ak-row ak-derive' }, h('strong', null, 'How the emoji clue leads to the answer: '), q.clue2Explanation));
     }
     return key;
-  }
-
-  function upcomingPreview(up) {
-    const box = h('div', { class: 'preview-box' });
-    box.appendChild(h('p', { class: 'eyebrow' }, 'Coming up next — not yet shown to teams'));
-    box.appendChild(h('div', { class: 'phase-title' },
-      h('h2', null, 'Question ' + up.index + ' of ' + up.total),
-      h('span', { class: 'pill pill-royal' }, up.team ? 'All four teams answer' : 'All teams buzz'),
-      h('span', { class: 'pill' }, kindLabel(up.question.kind))));
-    box.appendChild(questionDetails(up.question));
-    box.appendChild(answerKey(up.question));
-    return box;
   }
 
   function leaderboardTable(rows, opts) {
@@ -495,6 +742,7 @@
         opts.roundSummary ? h('th', { class: 'num' }, 'This round') : null,
         opts.roundSummary ? h('th', null, 'Bonus') : null,
         opts.showRapid ? h('th', { class: 'num' }, 'Rapid Fire') : null,
+        opts.showCorrections ? h('th', { class: 'num' }, 'Corrections') : null,
         opts.showTiebreak ? h('th', { class: 'num' }, 'Tie-break') : null,
         h('th', { class: 'num' }, 'Total'))));
     const body = h('tbody');
@@ -516,6 +764,7 @@
           : h('span', { class: 'muted' }, '—')));
       }
       if (opts.showRapid) tr.appendChild(h('td', { class: 'num', text: String(row.rapidPoints || 0) }));
+      if (opts.showCorrections) tr.appendChild(h('td', { class: 'num', text: String(row.correctionPoints || 0) }));
       if (opts.showTiebreak) tr.appendChild(h('td', { class: 'num', text: String(row.tiebreakPoints || 0) }));
       tr.appendChild(h('td', { class: 'num total-cell', text: String(row.total) }));
       body.appendChild(tr);
@@ -529,73 +778,46 @@
     copy.sort((a, b) => {
       return b.total - a.total || a.seat - b.seat;
     });
-    copy.forEach((r, i) => { r.dispRank = i + 1; });
+    // Competition ranking: teams level on points share the same rank (2, 2, 2).
+    copy.forEach((r) => { r.dispRank = 1 + copy.filter((o) => o.total > r.total).length; });
     return copy;
   }
 
-  function teamNameOf(seat) {
-    const team = view.teams.find((t) => t.seat === seat);
-    return team ? 'Team ' + team.label + (team.name ? ' — ' + team.name : '') : 'Team ?';
-  }
-
-  function teamLabelOf(seat) {
-    const team = view.teams.find((t) => t.seat === seat);
-    return team ? team.label : '?';
+  function hasCorrections(rows) {
+    return (rows || []).some((r) => (r.correctionPoints || 0) !== 0);
   }
 
   // ---------- Lobby ----------
 
-  function getRenameDraft(team) {
-    if (!renameDraft[team.seat]) {
-      renameDraft[team.seat] = { teamName: team.name || '', captain: team.captain || '' };
-    }
-    return renameDraft[team.seat];
+  function openAudienceScreen() {
+    window.open('/screen', 'quiz-audience', 'width=1280,height=800');
   }
 
   function buildLobby(main) {
-    const card = h('section', { class: 'card' });
-    card.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Lobby'),
-      h('h2', null, 'Waiting for all four teams to join')));
+    const card = h('section', { class: 'card lobby-card' });
     card.appendChild(h('p', null, 'On each team laptop, open Chrome or Edge and type one of these addresses. The team laptops must be on the same Wi-Fi as this laptop:'));
     const urlBox = h('div', { class: 'join-urls' });
     for (const url of view.joinUrls || []) {
       urlBox.appendChild(h('div', { class: 'join-url', text: url }));
     }
     card.appendChild(urlBox);
-    card.appendChild(h('p', { class: 'muted' }, 'Each team opens the address, picks its own team letter (A, B, C or D), and enters a team name and Captain name. The /admin page works only on this laptop.'));
-
-    card.appendChild(h('h2', null, 'Teams'));
     const grid = h('div', { class: 'team-cards' });
-    let allJoined = true;
-    for (const team of view.teams) {
-      if (!team.joined) allJoined = false;
-      grid.appendChild(lobbyTeamCard(team));
-    }
+    for (const team of view.teams) grid.appendChild(lobbyTeamCard(team));
     card.appendChild(grid);
-    main.appendChild(card);
-
-    const bar = h('div', { class: 'action-bar' });
-    const groups = h('div', { class: 'action-groups' });
-    groups.appendChild(h('div', { class: 'action-group' },
-      h('span', { class: 'group-label' }, 'Start the quiz'),
+    card.appendChild(h('p', { class: 'muted' }, 'Each team picks its own letter (A, B, C or D) and enters a team name and Captain name. To fix a name or remove a team, use More options below.'));
+    card.appendChild(h('div', { class: 'admin-form-row' },
       h('button', {
-        class: 'btn btn-burgundy btn-lg',
+        class: 'btn btn-gold',
         type: 'button',
-        disabled: busy || !allJoined,
-        on: { click: () => act('start-round') },
-      }, 'Start Round I — Pehchaan Kahan')));
-    bar.appendChild(groups);
-    if (!allJoined) {
-      bar.appendChild(h('p', { class: 'muted' }, 'All four teams must join before Round I can start.'));
-    }
-    main.appendChild(bar);
+        on: { click: openAudienceScreen },
+      }, 'Open the audience screen')));
+    main.appendChild(card);
   }
 
   function lobbyTeamCard(team) {
     const card = h('div', { class: 'tcard' });
-    const dotClass = team.online ? 'online' : (team.joined ? 'offline' : '');
-    const dotText = team.online ? 'Online' : (team.joined ? 'Offline' : 'Not joined');
+    const dotClass = team.awaitingLaptop ? 'offline' : (team.online ? 'online' : (team.joined ? 'offline' : ''));
+    const dotText = team.awaitingLaptop ? 'Waiting for new laptop' : (team.online ? 'Online' : (team.joined ? 'Offline' : 'Not joined'));
     card.appendChild(h('div', { class: 'tcard-head' },
       h('span', { class: 'tcard-team' }, 'Team ' + team.label),
       h('span', { class: 'status-dot ' + dotClass }, dotText)));
@@ -603,96 +825,11 @@
       card.appendChild(h('p', { class: 'tcard-sub' }, 'Waiting for this team to join from its laptop…'));
       return card;
     }
-    const draft = getRenameDraft(team);
     card.appendChild(h('div', { class: 'tcard-name', text: team.name }));
     card.appendChild(h('div', { class: 'tcard-sub', text: 'Captain: ' + team.captain }));
     card.appendChild(h('div', { class: 'tcard-stats' },
       h('span', { class: 'pill pill-gold' }, 'Faith Cards: ' + team.faithCards)));
-    const nameInput = h('input', {
-      class: 'text-input text-input-name',
-      type: 'text',
-      maxlength: '24',
-      autocomplete: 'off',
-      value: draft.teamName,
-      'aria-label': 'Team ' + team.label + ' name',
-      disabled: busy,
-      on: { input: (e) => { draft.teamName = e.target.value; } },
-    });
-    const capInput = h('input', {
-      class: 'text-input text-input-name',
-      type: 'text',
-      maxlength: '24',
-      autocomplete: 'off',
-      value: draft.captain,
-      'aria-label': "Team " + team.label + " Captain's name",
-      disabled: busy,
-      on: { input: (e) => { draft.captain = e.target.value; } },
-    });
-    card.appendChild(h('div', { class: 'admin-form-row' },
-      nameInput,
-      capInput,
-      h('button', {
-        class: 'btn btn-sm',
-        type: 'button',
-        disabled: busy,
-        on: { click: () => saveRename(team.seat) },
-      }, 'Save names')));
-    card.appendChild(h('div', { class: 'tcard-actions' },
-      h('button', {
-        class: 'btn btn-sm btn-ghost',
-        type: 'button',
-        disabled: busy,
-        on: { click: () => confirmFreeSeat(team) },
-      }, 'Free seat')));
     return card;
-  }
-
-  async function saveRename(seat) {
-    const draft = renameDraft[seat];
-    if (!draft || busy) return;
-    const teamName = draft.teamName.trim();
-    const captain = draft.captain.trim();
-    if (!teamName || !captain) {
-      notice = { kind: 'error', text: 'Team name and Captain name are both required.' };
-      render();
-      return;
-    }
-    if (Array.from(teamName).length > 24 || Array.from(captain).length > 24) {
-      notice = { kind: 'error', text: 'Names must be 1 to 24 characters.' };
-      render();
-      return;
-    }
-    const ok = await act('rename-seat', { seat, teamName, captain });
-    if (ok) delete renameDraft[seat];
-    render();
-  }
-
-  function confirmFreeSeat(team) {
-    openConfirm({
-      title: 'Free Team ' + team.label + '?',
-      body: 'Team ' + team.label + ' — ' + team.name + ' will be removed from the lobby and its laptop will go back to the join screen.',
-      confirmLabel: 'Free seat',
-      danger: true,
-      onConfirm: () => {
-        delete renameDraft[team.seat];
-        act('release-seat', { seat: team.seat });
-      },
-    });
-  }
-
-  function confirmReset() {
-    openConfirm({
-      title: 'Reset the whole quiz?',
-      body: 'All four team laptops are signed out, every score and answer is erased, and the quiz returns to the Lobby. Only do this if you want to start again from the beginning.',
-      confirmLabel: 'Reset quiz',
-      danger: true,
-      onConfirm: () => {
-        renameDraft = {};
-        timerDraft = { key: '', value: '' };
-        notice = null;
-        act('reset');
-      },
-    });
   }
 
   // ---------- Round intro ----------
@@ -700,92 +837,16 @@
   function roundInstruction(round) {
     switch (round.key) {
       case 'pehchaan':
-        return 'Every question goes to all four teams at once. Read the riddle aloud — each team types the place on its own laptop within 60 seconds (10 points). Judge each team separately. The emoji clue stays hidden while teams answer; as soon as any team\u2019s first answer is wrong or unanswered you may release it (5 points, 30 seconds). Teams still answering move to the emoji clue; a team already judged correct sees neither the emoji nor the countdown. Answers already sent are judged at the clue they were sent at.';
+        return 'Each question belongs to one team — A, B, C, D in order, twice round. Read the riddle aloud (10 points). After a Wrong verdict you can show the emoji clue (5 points) and the same team tries again. Spoken answers count: press Correct or Wrong at any time.';
       case 'unscramble':
-        return 'Every question goes to all four teams at once. Each team unscrambles the word on its own laptop within 30 seconds (10 points); judge each team separately. As soon as any team\u2019s first answer is wrong or unanswered you may release the Bible-reference clue (5 points); teams still answering move to the clue. Jumbled sayings are worth 10 points with 60 seconds.';
+        return 'Each question belongs to one team — A, B, C, D in order, twice round. Questions 1–4 are single words: 30 seconds for 10 points, then the Bible reference for 5 after a Wrong verdict. Questions 5–8 are sayings of Jesus: 60 seconds for 10 points, no clue — a Wrong verdict or time-out reveals the answer. Spoken answers count.';
       case 'fastest-finger':
-        return 'Read the saying aloud. Teams press BUZZ on their laptops; the first press wins the attempt and answers the exact Bible reference within 60 seconds (10 points). If nobody buzzes, pick a team to answer.';
+        return 'Read the verse aloud — the teams only hear it. The first team to press BUZZ gives the Bible reference within 60 seconds for 10 points. Spoken answers count. If nobody buzzes, pick a team under More options.';
       case 'visual':
-        return 'Every picture goes to all four teams at once (10 points, 30 seconds). Judge each team separately; as soon as any team\u2019s answer is wrong or unanswered you may show the hint (5 points, 30 seconds), then the four options (2 points, 20 seconds). Teams still answering move to the new step; answers already sent are judged at the step they were sent at.';
+        return 'Each picture belongs to one team — A, B, C, D in order, twice round. Open answer (10 points), then the hint (5) and the four options (2) after Wrong verdicts. A tap on an option is marked automatically; a spoken choice can be marked too.';
       default:
         return '';
     }
-  }
-
-  function faithControls() {
-    const wrap = h('div', { class: 'team-cards' });
-    for (const team of view.teams) {
-      const card = h('div', { class: 'tcard' });
-      card.appendChild(h('div', { class: 'tcard-head' },
-        h('span', { class: 'tcard-team' }, 'Team ' + team.label + (team.name ? ' — ' + team.name : '')),
-        h('span', { class: 'pill ' + (team.faithArmed ? 'pill-burgundy' : 'pill-grey') }, team.faithArmed ? 'Faith Card armed' : 'No card played')));
-      card.appendChild(h('p', { class: 'tcard-sub' }, 'Faith Cards left: ' + team.faithCards));
-      if (team.canArmFaith) {
-        card.appendChild(h('div', { class: 'tcard-actions' },
-          h('button', {
-            class: 'btn btn-sm ' + (team.faithArmed ? 'btn-ghost' : 'btn-gold'),
-            type: 'button',
-            disabled: busy,
-            on: { click: () => act('faith-card', { seat: team.seat, armed: !team.faithArmed }) },
-          }, team.faithArmed ? 'Cancel Faith Card' : 'Play Faith Card')));
-      }
-      wrap.appendChild(card);
-    }
-    return wrap;
-  }
-
-  const TIMER_STAGE_LABELS = {
-    clue1: 'Clue 1 — riddle',
-    clue2: 'Clue 2 — emoji',
-    letters: 'Jumbled letters',
-    clue: 'Bible-reference clue',
-    saying: 'Jumbled saying',
-    answer: 'Buzzer answer',
-    open: 'Open picture',
-    hint: 'Hint',
-    options: 'Four options',
-  };
-
-  function roundTimerControls(round) {
-    const cfg = round.timerConfig;
-    if (!cfg || !Object.keys(cfg.defaults).length) return null;
-    const box = h('div', { class: 'card-soft timer-config' });
-    box.appendChild(h('h2', null, 'Round countdown'));
-    box.appendChild(h('p', { class: 'muted' }, 'These seconds apply to every question in this round and the countdown shows on all four team screens. Adjust them here before you press Begin Question.'));
-    const toggle = h('input', { type: 'checkbox', checked: cfg.enabled });
-    box.appendChild(h('label', { class: 'timer-config-toggle' }, toggle,
-      h('span', null, 'Automatic countdown on team screens')));
-    const rows = h('div', { class: 'timer-config-rows' });
-    const inputs = {};
-    for (const key of Object.keys(cfg.defaults)) {
-      const input = h('input', { type: 'number', min: '5', max: '300', step: '1', class: 'timer-input', value: String(cfg.seconds[key]) });
-      inputs[key] = input;
-      rows.appendChild(h('label', { class: 'timer-config-row' },
-        h('span', { class: 'timer-config-name' }, TIMER_STAGE_LABELS[key] || key),
-        input,
-        h('span', { class: 'muted' }, 'sec · default ' + cfg.defaults[key])));
-    }
-    box.appendChild(rows);
-    box.appendChild(h('div', { class: 'timer-config-actions' },
-      h('button', {
-        class: 'btn',
-        type: 'button',
-        disabled: busy,
-        on: {
-          click: () => {
-            const seconds = {};
-            for (const key of Object.keys(inputs)) seconds[key] = Number(inputs[key].value);
-            act('round-timer', { enabled: toggle.checked, seconds });
-          },
-        },
-      }, 'Save countdown'),
-      h('button', {
-        class: 'btn btn-ghost',
-        type: 'button',
-        disabled: busy,
-        on: { click: () => act('round-timer', { enabled: true, seconds: { ...cfg.defaults } }) },
-      }, 'Back to defaults')));
-    return box;
   }
 
   function buildRoundIntro(main) {
@@ -794,569 +855,193 @@
     card.appendChild(h('div', { class: 'phase-title' },
       h('h1', null, 'Round ' + roman(round.number) + ' — ' + round.title),
       h('h2', null, round.subtitle)));
-    card.appendChild(h('p', { class: 'muted' }, 'Questions in this round: ' + round.count + '.'));
     const rules = roundInstruction(round);
     if (rules) card.appendChild(h('div', { class: 'card-note' }, rules));
-    const timerBox = roundTimerControls(round);
-    if (timerBox) card.appendChild(timerBox);
     if (view.upcoming) {
-      card.appendChild(h('div', { class: 'card-soft preview-box' }, upcomingPreview(view.upcoming)));
+      const up = view.upcoming;
+      const preview = h('div', { class: 'card-soft preview-box' });
+      preview.appendChild(h('p', { class: 'eyebrow' }, 'Question ' + up.index + ' of ' + up.total + (up.team ? ' — Team ' + up.team + ' answers' : ' — all teams buzz')));
+      preview.appendChild(questionDetails(up.question, null));
+      preview.appendChild(answerKey(up.question));
+      card.appendChild(preview);
     }
-    card.appendChild(h('h2', null, 'Faith Cards'));
-    card.appendChild(h('p', { class: 'muted' }, 'Any team may play a Faith Card just before a question starts. If that team scores on the question, its points are doubled.'));
-    card.appendChild(faithControls());
     main.appendChild(card);
-
-    const bar = h('div', { class: 'action-bar' });
-    const groups = h('div', { class: 'action-groups' });
-    const first = view.upcoming;
-    const label = first && first.question.kind === 'reference'
-      ? 'Open Question ' + first.index + ' for buzzers'
-      : 'Begin Question ' + (first ? first.index : 1);
-    groups.appendChild(h('div', { class: 'action-group' },
-      h('span', { class: 'group-label' }, 'Next step'),
-      h('button', {
-        class: 'btn btn-burgundy btn-lg',
-        type: 'button',
-        disabled: busy,
-        on: { click: () => act('begin-question') },
-      }, label)));
-    groups.appendChild(exitControls(true));
-    bar.appendChild(groups);
-    main.appendChild(bar);
   }
 
   // ---------- Question / revealed ----------
 
-  function statusSentence(status, cur) {
-    if (cur.kind === 'reference' && cur.stage === 'answering' && status === 'answering') {
-      return 'answering by buzzer (oral answer)' + (cur.timer ? ' — timer running' : '');
-    }
-    if (status === 'answering') return 'waiting for an answer' + (cur.timer ? ' — timer running' : '');
-    if (status === 'pending') return 'answer submitted — check it';
-    if (status === 'correct') return 'correct';
-    if (status === 'missed') return 'missed at this step';
-    return '—';
+  function verdictWorth(cur) {
+    const stage = cur.answer ? cur.answer.stage : cur.stage;
+    const base = cur.points[stage];
+    if (base == null) return null;
+    const doubled = cur.address != null && (cur.doubledTeams || []).includes(cur.address);
+    return base * (doubled ? 2 : 1);
   }
 
-  function teamCard(team, cur, revealed) {
-    const slot = cur.seats ? cur.seats[team.seat] : null;
-    const addressed = !revealed && (slot ? slot.status === 'pending' || slot.status === 'answering' : cur.address === team.seat);
-    const card = h('div', { class: 'tcard' + (addressed ? ' is-addressed' : '') });
-    card.appendChild(h('div', { class: 'tcard-head' },
-      h('span', { class: 'tcard-team' }, 'Team ' + team.label),
-      h('span', { class: 'status-dot ' + (team.online ? 'online' : 'offline') }, team.online ? 'Online' : 'Offline')));
-    card.appendChild(h('div', { class: 'tcard-name', text: team.name || '—' }));
-    card.appendChild(h('div', { class: 'tcard-sub', text: 'Captain: ' + (team.captain || '—') }));
-    card.appendChild(h('div', { class: 'tcard-stats' },
-      h('span', null, 'Total '),
-      h('span', { class: 'stat-total', text: String(team.total) }),
-      h('span', { class: 'pill ' + (team.faithCards > 0 ? 'pill-gold' : 'pill-grey') }, 'Faith Cards: ' + team.faithCards),
-      team.faithArmed ? h('span', { class: 'pill pill-burgundy' }, 'Card armed') : null));
+  function verdictButtons(cur, seat, correctLabel) {
+    const worth = verdictWorth(cur);
+    return h('div', { class: 'verdict-buttons' },
+      h('button', {
+        class: 'btn btn-good btn-verdict',
+        type: 'button',
+        disabled: busy,
+        on: { click: () => act('judge', { seat, correct: true }) },
+      }, correctLabel || ('✓ Correct' + (worth != null ? ' +' + worth : ''))),
+      h('button', {
+        class: 'btn btn-bad btn-verdict',
+        type: 'button',
+        disabled: busy,
+        on: { click: () => act('judge', { seat, correct: false }) },
+      }, '✗ Wrong'));
+  }
+
+  function teamPanel(cur, revealed) {
+    const panel = h('section', { class: 'card team-panel' });
+    if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null && !revealed) {
+      panel.appendChild(h('h2', null, 'Buzzers open'));
+      panel.appendChild(h('p', null, 'The first team to press BUZZ on its laptop answers. If nobody buzzes, pick a team under More options, or press "Nobody knows: show the answer".'));
+      return panel;
+    }
+    const team = view.teams.find((t) => t.seat === cur.address);
+    panel.appendChild(h('h2', null, team ? 'Team ' + team.label + (team.name ? ' — ' + team.name : '') : 'Team'));
     if (revealed) {
       const entry = view.results && view.results[cur.questionId] && view.results[cur.questionId].bySeat
-        ? view.results[cur.questionId].bySeat[team.seat] : null;
-      card.appendChild(h('div', { class: 'tcard-answer' },
-        h('strong', null, 'This question: '),
-        entry ? '+' + entry.points + ' pts' + (entry.faithCard ? ' (Faith Card × 2)' : '') : 'no points'));
-    } else if (slot) {
-      card.appendChild(h('div', { class: 'tcard-answer' },
-        h('strong', null, 'Status: '),
-        h('span', { class: 'pill ' + statusPillClass(slot.status) }, statusWord(slot.status))));
-      if (slot.answer && slot.answer.text) {
-        card.appendChild(h('div', { class: 'tcard-answer' },
-          h('strong', null, 'Submitted: '),
-          h('span', { class: 'sb-text', text: slot.answer.text })));
-      }
-    } else if (cur.address === team.seat) {
-      card.appendChild(h('div', { class: 'tcard-answer' },
-        h('strong', null, 'Status: '),
-        statusSentence(cur.status, cur)));
-      if (cur.answer && cur.answer.text) {
-        card.appendChild(h('div', { class: 'tcard-answer' },
-          h('strong', null, 'Submitted: '),
-          h('span', { class: 'sb-text', text: cur.answer.text })));
-      }
+        ? view.results[cur.questionId].bySeat[cur.address] : null;
+      panel.appendChild(entry
+        ? h('div', { class: 'card-good' }, h('strong', null, 'Correct! +' + entry.points + ' points' + (entry.faithCard ? ' (Faith Card × 2)' : '')))
+        : h('div', { class: 'card-soft' }, 'No points on this question.'));
+      panel.appendChild(h('p', { class: 'muted' }, 'The answer is now shown on every team screen.'));
+      return panel;
     }
-    return card;
-  }
-
-  function nextStepForStage(cur) {
-    if (!cur.seats) return null;
-    if (cur.kind === 'place' && cur.stage === 'clue1') {
-      return { action: 'release-clue', label: 'Release emoji clue (Clue 2)' };
-    }
-    if (cur.kind === 'word' && cur.stage === 'letters') {
-      return { action: 'release-clue', label: 'Release Bible-reference clue' };
-    }
-    if (cur.kind === 'visual' && cur.stage === 'open') {
-      return { action: 'show-hint', label: 'Show hint' };
-    }
-    if (cur.kind === 'visual' && cur.stage === 'hint') {
-      return { action: 'show-options', label: 'Show 4 options' };
-    }
-    return null;
-  }
-
-  function verdictGroup(team, cur, slot) {
-    const status = slot ? slot.status : cur.status;
-    const canJudge = status === 'pending'
-      || (cur.kind === 'reference' && cur.stage === 'answering' && status === 'answering');
-    const canNoAnswer = status === 'answering';
-    const undoCount = slot ? slot.undo.length : (cur.undo && cur.undo[team.seat] ? cur.undo[team.seat].length : 0);
-    const stateText = status === 'pending' ? 'Answer sent — judge it'
-      : status === 'correct' ? 'Correct ✓'
-        : status === 'missed' ? 'Missed ✗'
-          : status === 'locked' ? 'Locked'
-            : status === 'answering' ? 'Answering · ' + stageName(cur.stage)
-              : null;
-    return h('div', { class: 'action-group' },
-      h('span', { class: 'group-label' }, 'Team ' + team.label + ' verdict'),
-      stateText ? h('span', { class: 'verdict-state verdict-state-' + status, text: stateText }) : null,
-      h('button', {
-        class: 'btn btn-good',
-        type: 'button',
-        disabled: busy || !canJudge,
-        on: { click: () => act('judge', { seat: team.seat, correct: true }) },
-      }, '✓ Correct'),
-      h('button', {
-        class: 'btn btn-bad',
-        type: 'button',
-        disabled: busy || !canJudge,
-        on: { click: () => act('judge', { seat: team.seat, correct: false }) },
-      }, '✗ Not correct'),
-      h('button', {
-        class: 'btn',
-        type: 'button',
-        disabled: busy || !canNoAnswer,
-        on: { click: () => act('no-answer', { seat: team.seat }) },
-      }, 'Pass'),
-      h('button', {
-        class: 'btn btn-ghost',
-        type: 'button',
-        disabled: busy || undoCount === 0,
-        on: { click: () => act('undo', { seat: team.seat }) },
-      }, 'Undo' + (undoCount > 0 ? ' (' + undoCount + ')' : '')));
-  }
-
-  function startTimer() {
-    if (busy) return;
-    const raw = String(timerDraft.value == null ? '' : timerDraft.value).trim();
-    const seconds = Number(raw);
-    if (!raw || !Number.isInteger(seconds) || seconds < 5 || seconds > 300) {
-      notice = { kind: 'error', text: 'Timer seconds must be a whole number from 5 to 300.' };
-      render();
-      return;
-    }
-    act('timer/start', { seconds });
-  }
-
-  function confirmButton(label, confirmLabel, action) {
-    const btn = h('button', { class: 'btn btn-ghost', type: 'button', disabled: busy }, label);
-    let armed = false;
-    let resetTimer = null;
-    btn.addEventListener('click', () => {
-      if (busy) return;
-      if (!armed) {
-        armed = true;
-        btn.textContent = confirmLabel;
-        btn.classList.add('btn-danger');
-        resetTimer = setTimeout(() => {
-          armed = false;
-          btn.textContent = label;
-          btn.classList.remove('btn-danger');
-        }, 6000);
-        return;
-      }
-      clearTimeout(resetTimer);
-      act(action);
-    });
-    return btn;
-  }
-
-  function exitControls(includeRound) {
-    const group = h('div', { class: 'action-group exit-group' },
-      h('span', { class: 'group-label' }, 'Exit early'));
-    if (includeRound) group.appendChild(confirmButton('End this round now', 'Press again to end the round', 'end-round'));
-    group.appendChild(confirmButton('End the whole quiz', 'Press again to end the quiz', 'end-quiz'));
-    group.appendChild(h('span', { class: 'group-note' }, includeRound
-      ? 'Ending the round skips its remaining questions — they score nothing and block the Clean Sweep bonus. Ending the quiz goes straight to the final standings.'
-      : 'Ending the quiz goes straight to the final standings.'));
-    return group;
-  }
-
-  function buildActionBar(revealed) {
-    const cur = view.current;
-    const round = view.round;
-    const bar = h('div', { class: 'action-bar' + (barCollapsed ? ' collapsed' : '') });
-    bar.appendChild(h('div', { class: 'action-bar-head' },
-      h('span', { class: 'action-bar-title' }, 'Verdicts & controls'),
-      h('button', {
-        class: 'btn btn-ghost btn-sm',
-        type: 'button',
-        'aria-expanded': barCollapsed ? 'false' : 'true',
-        on: { click: () => { barCollapsed = !barCollapsed; render(); } },
-      }, barCollapsed ? 'Slide up — show controls' : 'Slide down — hide controls')));
-    const body = h('div', { class: 'action-bar-body' });
-    bar.appendChild(body);
-    const groups = h('div', { class: 'action-groups' });
-    body.appendChild(groups);
-
-    if (revealed) {
-      const last = view.qIndex >= round.count - 1;
-      groups.appendChild(h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Continue'),
-        last
-          ? h('button', {
-            class: 'btn btn-burgundy btn-lg',
-            type: 'button',
-            disabled: busy,
-            on: { click: () => act('finish-round') },
-          }, 'Finish round — show round summary')
-          : h('button', {
-            class: 'btn btn-burgundy btn-lg',
-            type: 'button',
-            disabled: busy,
-            on: { click: () => act('next-question') },
-          }, 'Next question (' + (view.qIndex + 2) + ' of ' + round.count + ')')));
-      groups.appendChild(exitControls(true));
-      return bar;
-    }
-
-    if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) {
-      const pick = h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'No buzz? Pick the team that answers'));
-      for (const team of view.teams) {
-        pick.appendChild(h('button', {
-          class: 'btn btn-sm',
-          type: 'button',
-          disabled: busy || !team.joined,
-          on: { click: () => act('pick-team', { seat: team.seat }) },
-        }, 'Team ' + team.label));
-      }
-      groups.appendChild(pick);
-    }
-
-    if (cur.seats) {
-      for (const team of view.teams) {
-        groups.appendChild(verdictGroup(team, cur, cur.seats[team.seat]));
-      }
+    if (cur.answer && cur.answer.text) {
+      panel.appendChild(h('div', { class: 'submitted-box' },
+        h('div', { class: 'eyebrow' }, 'They typed:'),
+        h('div', { class: 'sb-text', text: '“' + cur.answer.text + '”' })));
     } else {
-      const addressed = cur.address;
-      const team = addressed != null ? view.teams.find((t) => t.seat === addressed) : null;
-      if (addressed != null && team) groups.appendChild(verdictGroup(team, cur, null));
+      panel.appendChild(h('p', { class: 'muted' }, 'Nothing typed yet — a spoken answer counts too.'));
     }
-
-    const nextStep = nextStepForStage(cur);
-    if (nextStep) {
-      const ready = anySeatMissed(cur);
-      groups.appendChild(h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Next step'),
-        h('button', {
-          class: 'btn btn-burgundy btn-lg',
-          type: 'button',
-          disabled: busy || !ready,
-          on: { click: () => act(nextStep.action) },
-        }, nextStep.label),
-        ready ? null : h('span', { class: 'group-note', text: 'Unlocks when you mark a team ✗ Not correct or Pass.' })));
+    if (cur.timedOut && cur.status === 'answering') {
+      panel.appendChild(h('div', { class: 'card-bad' }, "⏰ Time's up — the answer box is closed. You still decide: the Captain may have spoken just in time."));
     }
-
-    const finishGroup = h('div', { class: 'action-group' },
-      h('span', { class: 'group-label' }, 'Finish question'),
-      h('button', {
-        class: 'btn btn-burgundy',
-        type: 'button',
-        disabled: busy || !cur.revealable,
-        on: { click: () => act('reveal') },
-      }, 'Reveal answer'));
-    const lastQuestion = view.qIndex >= round.count - 1;
-    const continueLabel = lastQuestion
-      ? 'Finish round — show round summary'
-      : 'Next question (' + (view.qIndex + 2) + ' of ' + round.count + ')';
-    finishGroup.appendChild(h('button', {
-      class: 'btn btn-burgundy',
-      type: 'button',
-      disabled: true,
-    }, continueLabel));
-    let finishNote;
-    if (!cur.revealable) {
-      const waiting = cur.seats
-        ? view.teams.filter((t) => {
-          const s = cur.seats[t.seat];
-          return s.status === 'answering' || s.status === 'pending';
-        }).map((t) => t.label)
-        : null;
-      finishNote = waiting && waiting.length
-        ? 'Give every team a verdict first (✓ Correct, ✗ Not correct or Pass). Waiting on: ' + waiting.join(', ') + '. Then Reveal answer unlocks, and after it, ' + continueLabel + '.'
-        : 'Give the answering team a verdict first (✓ Correct, ✗ Not correct or Pass). Then Reveal answer unlocks, and after it, ' + continueLabel + '.';
-    } else {
-      finishNote = 'Press Reveal answer, then ' + continueLabel + '.';
+    if ((cur.doubledTeams || []).includes(cur.address)) {
+      panel.appendChild(h('p', { class: 'faith-armed-note' }, 'Faith Card played — a correct answer is worth double points.'));
     }
-    finishGroup.appendChild(h('span', { class: 'group-note', text: finishNote }));
-    groups.appendChild(finishGroup);
-
-    const tkey = cur.questionId + ':' + cur.stage;
-    if (timerDraft.key !== tkey) {
-      timerDraft = { key: tkey, value: cur.defaultSeconds != null ? String(cur.defaultSeconds) : '' };
+    if (cur.status === 'answering' || cur.status === 'pending') {
+      panel.appendChild(verdictButtons(cur, cur.address));
+      if (cur.kind === 'visual' && cur.stage === 'options') {
+        panel.appendChild(h('p', { class: 'muted' }, 'A tap on one of the four options is marked automatically. You can also mark a spoken choice here.'));
+      }
+    } else if (cur.status === 'correct') {
+      const worth = verdictWorth(cur);
+      panel.appendChild(h('div', { class: 'card-good' }, h('strong', null, 'Correct!' + (worth != null ? ' +' + worth + ' points' : ''))));
+    } else if (cur.status === 'missed') {
+      panel.appendChild(h('div', { class: 'card-bad' }, h('strong', null, 'Wrong — no points at this step.')));
     }
-    const secondsInput = h('input', {
-      class: 'text-input text-input-narrow',
-      type: 'number',
-      min: '5',
-      max: '300',
-      step: '1',
-      value: timerDraft.value,
-      'aria-label': 'Timer seconds',
-      disabled: busy,
-      on: { input: (e) => { timerDraft.value = e.target.value; } },
-    });
-    groups.appendChild(h('div', { class: 'action-group timer-group' },
-      h('span', { class: 'group-label' }, 'Timer'),
-      secondsInput,
-      h('button', {
-        class: 'btn btn-sm',
-        type: 'button',
-        disabled: busy || !cur.canStartTimer,
-        on: { click: startTimer },
-      }, 'Start'),
-      h('button', {
-        class: 'btn btn-sm',
-        type: 'button',
-        disabled: busy || !cur.timer,
-        on: { click: () => act('timer/extend') },
-      }, '+15 s'),
-      h('button', {
-        class: 'btn btn-sm btn-ghost',
-        type: 'button',
-        disabled: busy || !cur.timer,
-        on: { click: () => act('timer/cancel') },
-      }, 'Cancel'),
-      cur.timer ? timerReadout(cur.timer) : h('span', { class: 'timer-readout' }, '—')));
-
-    groups.appendChild(exitControls(true));
-    return bar;
+    return panel;
   }
 
   function buildQuestion(main, revealed) {
     const cur = view.current;
-    const round = view.round;
     const q = cur.question;
+    const grid = h('div', { class: 'question-grid' });
 
-    const qCard = h('section', { class: 'card' });
-    if (revealed) {
-      qCard.appendChild(h('div', { class: 'banner banner-info' },
-        'Answer revealed on all team screens. Continue to the next question, or finish the round if this was the last question.'));
-    }
-    qCard.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Round ' + roman(round.number) + ' — ' + round.title),
-      h('h2', null, 'Question ' + (view.qIndex + 1) + ' of ' + round.count)));
-
-    const meta = h('div', { class: 'q-meta' },
-      h('span', { class: 'pill pill-royal' }, kindLabel(cur.kind)),
-      h('span', { class: 'pill' }, stepLabel(cur)));
-    const worth = cur.points[cur.stage];
-    if (worth != null) {
-      const doubledHere = cur.address != null && (cur.doubledTeams || []).includes(cur.address);
-      meta.appendChild(h('span', { class: 'pill pill-gold' },
-        'Worth ' + worth + (doubledHere ? ' × 2' : '') + ' pts'));
-    }
-    if (!revealed) {
-      if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) {
-        meta.appendChild(h('span', { class: 'pill pill-burgundy' }, 'Buzzers open'));
-      } else if (cur.seats) {
-        meta.appendChild(h('span', { class: 'pill pill-royal' }, 'All four teams answering'));
-        meta.appendChild(h('span', { class: 'pill' }, seatSummary(cur)));
-      } else if (cur.address != null) {
-        meta.appendChild(h('span', { class: 'pill pill-royal' }, 'Team ' + teamLabelOf(cur.address) + ' answering'));
-        meta.appendChild(h('span', { class: 'pill ' + statusPillClass(cur.status) }, statusWord(cur.status)));
-      }
-    }
-    qCard.appendChild(meta);
-
-    if ((cur.doubledTeams || []).length) {
-      const names = cur.doubledTeams.map((s) => 'Team ' + teamLabelOf(s)).join(', ');
-      qCard.appendChild(h('p', { class: 'muted' }, 'Faith Card played by ' + names + ' — a correct answer is worth double points.'));
-    }
-
-    if (!cur.seats && cur.answer && cur.answer.text) {
-      qCard.appendChild(h('div', { class: 'submitted-box' },
-        h('div', { class: 'eyebrow' }, 'Answer submitted on the team laptop'),
-        h('div', { class: 'sb-text', text: cur.answer.text })));
-    }
-
-    qCard.appendChild(questionDetails(q, revealed ? null : cur.stage));
-    qCard.appendChild(answerKey(q));
-
+    const read = h('section', { class: 'card read-panel' });
+    read.appendChild(h('p', { class: 'eyebrow' }, 'Read aloud'));
+    read.appendChild(questionDetails(q, revealed ? null : cur.stage));
+    read.appendChild(answerKey(q));
     if (revealed) {
       const res = view.results && view.results[cur.questionId];
-      const entries = res && res.bySeat ? Object.keys(res.bySeat).map((s) => ({ seat: Number(s), ...res.bySeat[s] })) : [];
-      if (entries.length) {
-        const box = h('div', { class: 'card-good' }, h('strong', null, 'Scored: '));
-        entries.sort((a, b) => a.seat - b.seat).forEach((entry, i) => {
-          box.appendChild(h('span', null,
-            (i ? '  ·  ' : '') + 'Team ' + teamLabelOf(entry.seat) + ' +' + entry.points + ' at ' + stageName(entry.stage).toLowerCase() + (entry.faithCard ? ' (Faith Card × 2)' : '')));
-        });
-        qCard.appendChild(box);
-      } else {
-        qCard.appendChild(h('div', { class: 'card-soft' },
-          h('strong', null, 'Scored: '),
-          'No team scored on this question.'));
-      }
+      const entry = res && res.bySeat ? res.bySeat[cur.address] : null;
+      read.appendChild(entry
+        ? h('div', { class: 'card-good' }, h('strong', null, 'Scored: '), 'Team ' + teamLabelOf(cur.address) + ' +' + entry.points + (entry.faithCard ? ' (Faith Card × 2)' : ''))
+        : h('div', { class: 'card-soft' }, h('strong', null, 'Scored: '), 'No team scored on this question.'));
     }
-
-    const right = h('div', { class: 'admin-stack' });
-    const teamsCard = h('section', { class: 'card' });
-    teamsCard.appendChild(h('h2', null, 'Teams'));
-    const tcGrid = h('div', { class: 'team-cards' });
-    for (const team of view.teams) tcGrid.appendChild(teamCard(team, cur, revealed));
-    teamsCard.appendChild(tcGrid);
-    right.appendChild(teamsCard);
-    if (revealed && view.upcoming) {
-      const upCard = h('section', { class: 'card' });
-      upCard.appendChild(upcomingPreview(view.upcoming));
-      right.appendChild(upCard);
-    }
-
-    const grid = h('div', { class: 'admin-grid' });
-    grid.appendChild(qCard);
-    grid.appendChild(right);
+    grid.appendChild(read);
+    grid.appendChild(teamPanel(cur, revealed));
     main.appendChild(grid);
-    main.appendChild(buildActionBar(revealed));
   }
 
   // ---------- Round summary ----------
 
   function buildRoundSummary(main) {
-    const round = view.round;
     const card = h('section', { class: 'card' });
-    card.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Round ' + roman(round.number) + ' complete'),
-      h('h2', null, round.title + ' — round summary')));
     card.appendChild(h('p', { class: 'muted' },
-      'Previous rounds = the total carried in before this round. This round = the points scored now, plus any Clean Sweep bonus (+10 for a team that scored on every one of its own questions in Round I, II or IV). Total = previous rounds + this round. The same table is shown on every team screen.'));
-    card.appendChild(leaderboardTable(view.standings || [], { roundSummary: true }));
+      'Previous rounds = points carried in. This round = points scored now, plus any Clean Sweep bonus (+10 for getting every own question right). The same table shows on every team screen.'));
+    card.appendChild(leaderboardTable(view.standings || [], { roundSummary: true, showCorrections: hasCorrections(view.standings) }));
     main.appendChild(card);
-
-    const next = view.rounds[view.roundIndex + 1];
-    const label = next
-      ? 'Open Round ' + roman(next.round) + ' — ' + next.title
-      : 'Open Round V — Rapid Fire';
-    const bar = h('div', { class: 'action-bar' });
-    bar.appendChild(h('div', { class: 'action-groups' },
-      h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Next'),
-        h('button', {
-          class: 'btn btn-burgundy btn-lg',
-          type: 'button',
-          disabled: busy,
-          on: { click: () => act('next-round') },
-        }, label)),
-      exitControls(false)));
-    main.appendChild(bar);
   }
 
   // ---------- Rapid Fire ----------
 
   function buildRapidFire(main) {
-    const intro = h('section', { class: 'card' });
-    intro.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Round V — Rapid Fire'),
-      h('h2', null, 'Run by the Quizmaster · no prepared questions')));
-    intro.appendChild(h('p', null,
-      'Ask your rapid-fire questions aloud. You decide how many questions each team gets and what each answer is worth: type any points (a negative number takes points away) and press "Add points", or use the quick +10 / +1 / −1 taps. Made a mistake? Use "Undo last press".'));
-    main.appendChild(intro);
-
-    const pad = h('section', { class: 'card' });
-    pad.appendChild(h('h2', null, 'Score pad'));
     const grid = h('div', { class: 'rapid-grid' });
     for (const team of view.teams) {
       const rc = h('div', { class: 'rapid-card' });
       rc.appendChild(h('div', { class: 'rapid-label' }, 'Team ' + team.label + (team.name ? ' — ' + team.name : '')));
       rc.appendChild(h('div', { class: 'rapid-points', text: (team.rapidPoints > 0 ? '+' : '') + team.rapidPoints }));
       rc.appendChild(h('div', { class: 'tcard-sub', text: 'Rapid Fire points · Overall total ' + team.total }));
-      const pointsInput = h('input', {
-        class: 'rapid-input',
-        type: 'number',
-        step: '1',
-        placeholder: 'e.g. 5 or -2',
-        'aria-label': 'Points for Team ' + team.label,
-      });
-      rc.appendChild(h('div', { class: 'rapid-custom' },
-        pointsInput,
-        h('button', {
-          class: 'btn',
-          type: 'button',
-          disabled: busy,
-          on: { click: () => act('rapid/points', { seat: team.seat, delta: Number(pointsInput.value) }) },
-        }, 'Add points')));
       rc.appendChild(h('div', { class: 'rapid-buttons' },
         h('button', {
-          class: 'btn btn-good',
+          class: 'btn btn-good btn-rapid',
           type: 'button',
           disabled: busy,
           on: { click: () => act('rapid/points', { seat: team.seat, delta: 10 }) },
         }, '+10'),
         h('button', {
-          class: 'btn',
+          class: 'btn btn-rapid',
           type: 'button',
           disabled: busy,
-          on: { click: () => act('rapid/points', { seat: team.seat, delta: 1 }) },
-        }, '+1'),
+          on: { click: () => act('rapid/points', { seat: team.seat, delta: 5 }) },
+        }, '+5'),
         h('button', {
-          class: 'btn btn-bad',
+          class: 'btn btn-bad btn-rapid',
           type: 'button',
           disabled: busy,
-          on: { click: () => act('rapid/points', { seat: team.seat, delta: -1 }) },
-        }, '−1')));
+          on: { click: () => act('rapid/points', { seat: team.seat, delta: -5 }) },
+        }, '−5')));
+      const open = Boolean(otherPointsOpen[team.seat]);
+      rc.appendChild(h('button', {
+        class: 'btn btn-ghost btn-sm',
+        type: 'button',
+        'aria-expanded': open ? 'true' : 'false',
+        on: { click: () => { otherPointsOpen[team.seat] = !open; render(); } },
+      }, open ? 'Hide other points' : 'Other points'));
+      if (open) {
+        const pointsInput = h('input', {
+          class: 'rapid-input',
+          type: 'number',
+          step: '1',
+          placeholder: 'e.g. 7 or -2',
+          value: rapidDraft[team.seat] || '',
+          'aria-label': 'Other points for Team ' + team.label,
+          on: { input: (e) => { rapidDraft[team.seat] = e.target.value; } },
+        });
+        rc.appendChild(h('div', { class: 'rapid-custom' },
+          pointsInput,
+          h('button', {
+            class: 'btn',
+            type: 'button',
+            disabled: busy,
+            on: {
+              click: async () => {
+                const ok = await act('rapid/points', { seat: team.seat, delta: Number(rapidDraft[team.seat] || '') });
+                if (ok) {
+                  rapidDraft[team.seat] = '';
+                  render();
+                }
+              },
+            },
+          }, 'Add points')));
+      }
       grid.appendChild(rc);
     }
-    pad.appendChild(grid);
-    main.appendChild(pad);
-
-    const grid2 = h('div', { class: 'admin-grid' });
-    const logCard = h('section', { class: 'card' });
-    logCard.appendChild(h('h2', null, 'Recent presses'));
+    main.appendChild(grid);
     const log = view.rapidLog || [];
-    if (!log.length) {
-      logCard.appendChild(h('p', { class: 'muted' }, 'No points have been awarded yet.'));
-    } else {
-      const list = h('ul', { class: 'log-list' });
-      const recent = log.slice(-12).reverse();
-      for (const entry of recent) {
-        list.appendChild(h('li', null, 'Team ' + teamLabelOf(entry.seat) + ' — ' + (entry.delta > 0 ? '+' : '') + entry.delta + ' points'));
-      }
-      logCard.appendChild(list);
-      if (log.length > recent.length) {
-        logCard.appendChild(h('p', { class: 'muted' }, 'Showing the latest ' + recent.length + ' of ' + log.length + ' presses.'));
-      }
+    if (log.length) {
+      const recent = log.slice(-4).reverse();
+      main.appendChild(h('p', { class: 'muted rapid-recent' },
+        'Recent: ' + recent.map((entry) => 'Team ' + teamLabelOf(entry.seat) + ' ' + (entry.delta > 0 ? '+' : '') + entry.delta).join('  ·  ')));
     }
-    grid2.appendChild(logCard);
-
-    const lbCard = h('section', { class: 'card' });
-    lbCard.appendChild(h('h2', null, 'Standings'));
-    lbCard.appendChild(leaderboardTable(view.standings || [], { showRapid: true }));
-    grid2.appendChild(lbCard);
-    main.appendChild(grid2);
-
-    const bar = h('div', { class: 'action-bar' });
-    bar.appendChild(h('div', { class: 'action-groups' },
-      h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Fixes'),
-        h('button', {
-          class: 'btn btn-ghost',
-          type: 'button',
-          disabled: busy || !log.length,
-          on: { click: () => act('rapid/undo') },
-        }, 'Undo last press')),
-      h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Finish Round V'),
-        h('button', {
-          class: 'btn btn-burgundy btn-lg',
-          type: 'button',
-          disabled: busy,
-          on: { click: confirmFinishRapid },
-        }, 'Show final standings'))));
-    main.appendChild(bar);
   }
 
   function confirmFinishRapid() {
@@ -1387,10 +1072,8 @@
 
   function tiebreakSummary(tb) {
     const box = h('div', { class: 'card-soft' });
-    box.appendChild(h('h3', null, 'Sudden-death tie-break'));
     if (tb.winner != null) {
-      box.appendChild(h('p', null,
-        h('strong', null, 'Won by ' + teamNameOf(tb.winner))));
+      box.appendChild(h('p', null, h('strong', null, 'Tie-break won by ' + teamNameOf(tb.winner))));
     }
     for (const team of tb.teams || []) {
       box.appendChild(h('div', { class: 'tb-row' + (team.seat === tb.current ? ' current' : '') },
@@ -1399,8 +1082,8 @@
     }
     if (tb.log && tb.log.length) {
       const list = h('ul', { class: 'log-list' });
-      tb.log.forEach((entry, i) => {
-        list.appendChild(h('li', null, (i + 1) + '. Team ' + entry.label + ' — ' + (entry.correct ? '✓ correct (+10)' : '✗ not correct')));
+      tb.log.slice(-6).forEach((entry, i) => {
+        list.appendChild(h('li', null, (i + 1) + '. Team ' + entry.label + ' — ' + (entry.correct ? '✓ correct (+10)' : '✗ wrong')));
       });
       box.appendChild(list);
     }
@@ -1409,9 +1092,6 @@
 
   function buildFinal(main) {
     const card = h('section', { class: 'card' });
-    card.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Final result'),
-      h('h2', null, 'After Round V — Rapid Fire')));
     const outcome = finalOutcome();
     if (outcome.kind === 'winner') {
       card.appendChild(h('div', { class: 'winner-banner' },
@@ -1423,109 +1103,545 @@
         h('h2', null, 'Tied for first place'),
         h('p', null,
           'Team ' + outcome.labels.join(' and Team ') + ' are level on ' + outcome.total + ' points. '
-          + 'Run a sudden-death tie-break to decide a single winner, or leave it as a shared first place.')));
+          + 'Start the tie-break to decide a single winner, or leave it as a shared first place.')));
     }
     if (view.tiebreak) card.appendChild(tiebreakSummary(view.tiebreak));
     const rows = withFinalOrder(view.standings);
     const anyRapid = rows.some((r) => (r.rapidPoints || 0) !== 0);
     const anyTb = rows.some((r) => r.tiebreakPoints > 0);
-    card.appendChild(h('h2', null, 'Final standings'));
-    card.appendChild(leaderboardTable(rows, { showRapid: anyRapid, showTiebreak: anyTb }));
+    card.appendChild(leaderboardTable(rows, { showRapid: anyRapid, showTiebreak: anyTb, showCorrections: hasCorrections(rows) }));
     main.appendChild(card);
-
-    const groups = h('div', { class: 'action-groups' });
-    if (outcome.kind === 'tied' && !view.tiebreak) {
-      groups.appendChild(h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Decide the winner'),
-        h('button', {
-          class: 'btn btn-burgundy btn-lg',
-          type: 'button',
-          disabled: busy,
-          on: { click: () => act('tiebreak/start') },
-        }, 'Start sudden-death tie-break')));
-    }
-    if (view.tiebreak && view.tiebreak.log && view.tiebreak.log.length) {
-      groups.appendChild(h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Fix a mistake'),
-        h('button', {
-          class: 'btn btn-ghost',
-          type: 'button',
-          disabled: busy,
-          on: { click: () => act('tiebreak/undo') },
-        }, 'Undo last tie-break answer')));
-    }
-    if (groups.childNodes.length) {
-      const bar = h('div', { class: 'action-bar' });
-      bar.appendChild(groups);
-      main.appendChild(bar);
-    }
   }
 
   function buildTiebreak(main) {
     const tb = view.tiebreak;
-    const card = h('section', { class: 'card' });
-    card.appendChild(h('div', { class: 'phase-title' },
-      h('h1', null, 'Sudden-death tie-break'),
-      h('h2', null, 'Cycle ' + tb.cycle)));
-    if (tb.current != null) {
-      const curTeam = view.teams.find((t) => t.seat === tb.current);
-      card.appendChild(h('div', { class: 'card-gold' },
-        h('h2', null, 'Team ' + tb.currentLabel + (curTeam && curTeam.name ? ' — ' + curTeam.name : '') + ' answers now'),
-        h('p', null,
-          'Ask this team one question aloud. Tap "Correct (+10)" if they answer correctly, or "Not correct" if they miss. '
-          + 'A team wins as soon as it leads alone at the end of a full cycle.')));
-    }
+    const grid = h('div', { class: 'question-grid' });
+    const left = h('section', { class: 'card read-panel' });
+    left.appendChild(h('h2', null, 'Sudden-death tie-break — cycle ' + tb.cycle));
+    left.appendChild(h('p', null, 'Ask this team one question aloud. A team wins as soon as it leads alone at the end of a full cycle.'));
     for (const team of tb.teams || []) {
-      card.appendChild(h('div', { class: 'tb-row' + (team.seat === tb.current ? ' current' : '') },
+      left.appendChild(h('div', { class: 'tb-row' + (team.seat === tb.current ? ' current' : '') },
         h('span', null, 'Team ' + team.label + (team.name ? ' — ' + team.name : '') + (team.seat === tb.current ? '  ◀ answering now' : '')),
         h('span', { class: 'tb-points', text: String(team.points) })));
     }
     if (tb.log && tb.log.length) {
-      card.appendChild(h('h3', null, 'Tie-break so far'));
-      const log = h('ul', { class: 'log-list' });
-      tb.log.forEach((entry, i) => {
-        log.appendChild(h('li', null, (i + 1) + '. Team ' + entry.label + ' — ' + (entry.correct ? '✓ correct (+10)' : '✗ not correct')));
+      const list = h('ul', { class: 'log-list' });
+      tb.log.slice(-6).forEach((entry, i) => {
+        list.appendChild(h('li', null, (i + 1) + '. Team ' + entry.label + ' — ' + (entry.correct ? '✓ correct (+10)' : '✗ wrong')));
       });
-      card.appendChild(log);
+      left.appendChild(list);
     }
-    card.appendChild(h('h3', null, 'Overall standings'));
-    card.appendChild(leaderboardTable(withFinalOrder(view.standings), { showRapid: true, showTiebreak: true }));
-    main.appendChild(card);
-
-    const groups = h('div', { class: 'action-groups' });
+    grid.appendChild(left);
+    const right = h('section', { class: 'card team-panel' });
+    const curTeam = view.teams.find((t) => t.seat === tb.current);
+    right.appendChild(h('h2', null, 'Team ' + tb.currentLabel + (curTeam && curTeam.name ? ' — ' + curTeam.name : '')));
+    right.appendChild(h('p', { class: 'muted' }, 'Spoken answer — mark it here.'));
     if (tb.current != null) {
-      groups.appendChild(h('div', { class: 'action-group' },
-        h('span', { class: 'group-label' }, 'Team ' + tb.currentLabel + ' answered'),
+      right.appendChild(h('div', { class: 'verdict-buttons' },
         h('button', {
-          class: 'btn btn-good',
+          class: 'btn btn-good btn-verdict',
           type: 'button',
           disabled: busy,
           on: { click: () => act('tiebreak/award', { seat: tb.current, correct: true }) },
-        }, '✓ Correct (+10)'),
+        }, '✓ Correct +10'),
         h('button', {
-          class: 'btn btn-bad',
+          class: 'btn btn-bad btn-verdict',
           type: 'button',
           disabled: busy,
           on: { click: () => act('tiebreak/award', { seat: tb.current, correct: false }) },
-        }, '✗ Not correct')));
+        }, '✗ Wrong')));
     }
-    groups.appendChild(h('div', { class: 'action-group' },
-      h('span', { class: 'group-label' }, 'Fixes'),
+    grid.appendChild(right);
+    main.appendChild(grid);
+  }
+
+  // ---------- More options drawer ----------
+
+  function drawerSection(title, ...children) {
+    const box = h('div', { class: 'drawer-section' });
+    box.appendChild(h('h3', null, title));
+    appendAll(box, children);
+    return box;
+  }
+
+  function moreDrawer() {
+    const drawer = h('div', { class: 'more-drawer', role: 'dialog', 'aria-label': 'More options' });
+    drawer.appendChild(h('div', { class: 'drawer-head' },
+      h('h2', null, 'More options'),
       h('button', {
-        class: 'btn btn-ghost',
+        class: 'btn btn-ghost btn-sm',
         type: 'button',
-        disabled: busy || !(tb.log && tb.log.length),
-        on: { click: () => act('tiebreak/undo') },
-      }, 'Undo last answer'),
+        on: { click: () => { moreOpen = false; render(); } },
+      }, 'Close')));
+    const body = h('div', { class: 'drawer-body' });
+    drawer.appendChild(body);
+
+    // Teams: laptop swap always; rename and remove in the lobby.
+    const teamBits = [];
+    for (const team of view.teams) {
+      if (!team.joined) continue;
+      teamBits.push(h('div', { class: 'drawer-team-row' },
+        h('span', { class: 'drawer-team-name', text: 'Team ' + team.label + (team.name ? ' — ' + team.name : '') }),
+        team.awaitingLaptop
+          ? h('span', { class: 'muted' }, 'Waiting for the new laptop to tap in.')
+          : h('button', {
+            class: 'btn btn-sm',
+            type: 'button',
+            disabled: busy,
+            on: { click: () => confirmReplaceLaptop(team) },
+          }, 'Use a new laptop')));
+      if (!team.online && !team.awaitingLaptop) {
+        teamBits.push(h('div', { class: 'drawer-team-row' },
+          h('span', { class: 'muted' }, 'Offline. An open team window reconnects by itself. If its window was closed, press "Use a new laptop", then on that laptop open the quiz address and tap the gold continue button — score and Faith Cards are kept.')));
+      }
+      if (view.phase === 'lobby') {
+        teamBits.push(h('div', { class: 'drawer-team-row' },
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            type: 'button',
+            on: { click: () => { renameSeatOpen = renameSeatOpen === team.seat ? null : team.seat; render(); } },
+          }, renameSeatOpen === team.seat ? 'Hide name change' : 'Change a team name'),
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            type: 'button',
+            disabled: busy,
+            on: { click: () => confirmRemoveTeam(team) },
+          }, 'Remove this team')));
+        if (renameSeatOpen === team.seat) teamBits.push(renameForm(team));
+      }
+    }
+    if (teamBits.length) body.appendChild(drawerSection('Teams', teamBits));
+
+    // Audience / projector screen.
+    body.appendChild(drawerSection('Audience screen',
+      h('p', { class: 'muted' }, 'Opens the projector view in a separate window — drag it onto the big screen. It also works from any laptop on the same Wi-Fi at /screen.'),
       h('button', {
-        class: 'btn btn-ghost',
+        class: 'btn btn-sm btn-gold',
+        type: 'button',
+        on: { click: openAudienceScreen },
+      }, 'Open the audience screen')));
+
+    // Correct a score.
+    body.appendChild(drawerSection('Correct a score',
+      h('p', { class: 'muted' }, 'Add or take away points for any team at any time. Use a negative number to take points away.'),
+      h('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        on: { click: () => { correctionOpen = !correctionOpen; render(); } },
+      }, correctionOpen ? 'Hide score correction' : 'Open score correction'),
+      correctionOpen ? correctionPanel() : null));
+
+    // Round countdown settings (round intro only).
+    if (view.phase === 'round-intro') {
+      const timerBox = roundTimerControls(view.round);
+      if (timerBox) body.appendChild(drawerSection('Countdown for this round', timerBox));
+    }
+
+    // Timer controls during a question.
+    if (view.phase === 'question') {
+      const cur = view.current;
+      const tkey = cur.questionId + ':' + cur.stage;
+      if (timerDraft.key !== tkey) {
+        timerDraft = { key: tkey, value: cur.defaultSeconds != null ? String(cur.defaultSeconds) : '' };
+      }
+      const secondsInput = h('input', {
+        class: 'text-input text-input-narrow',
+        type: 'number',
+        min: '5',
+        max: '300',
+        step: '1',
+        value: timerDraft.value,
+        'aria-label': 'Timer seconds',
+        disabled: busy,
+        on: { input: (e) => { timerDraft.value = e.target.value; } },
+      });
+      const timerBits = [];
+      if (cur.canStartTimer) {
+        timerBits.push(h('div', { class: 'admin-form-row' },
+          secondsInput,
+          h('button', {
+            class: 'btn btn-sm',
+            type: 'button',
+            disabled: busy,
+            on: { click: startTimer },
+          }, 'Start the timer')));
+      }
+      if (cur.timer && cur.timer.paused) {
+        timerBits.push(h('button', {
+          class: 'btn btn-sm btn-gold',
+          type: 'button',
+          disabled: busy,
+          on: { click: () => act('timer/resume') },
+        }, 'Continue timer'));
+      }
+      if (cur.timer) {
+        timerBits.push(h('button', {
+          class: 'btn btn-sm btn-ghost',
+          type: 'button',
+          disabled: busy,
+          on: { click: () => act('timer/cancel') },
+        }, 'Stop the timer'));
+      }
+      if (timerBits.length) body.appendChild(drawerSection('Timer', timerBits));
+
+      if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) {
+        const pick = [];
+        for (const team of view.teams) {
+          if (!team.joined) continue;
+          pick.push(h('button', {
+            class: 'btn btn-sm',
+            type: 'button',
+            disabled: busy,
+            on: { click: () => { moreOpen = false; act('pick-team', { seat: team.seat }); } },
+          }, 'Team ' + team.label));
+        }
+        body.appendChild(drawerSection('No team buzzed? Pick the team that answers', h('div', { class: 'admin-form-row' }, pick)));
+      }
+    }
+
+    // Rapid Fire undo.
+    if (view.phase === 'rapid-fire') {
+      body.appendChild(drawerSection('Rapid Fire',
+        h('button', {
+          class: 'btn btn-sm btn-ghost',
+          type: 'button',
+          disabled: busy || !(view.rapidLog || []).length,
+          on: { click: () => act('rapid/undo') },
+        }, 'Undo last press')));
+    }
+
+    // Tie-break fixes.
+    if (view.tiebreak && (view.phase === 'tiebreak' || view.phase === 'final')) {
+      const tbBits = [];
+      if (view.tiebreak.log && view.tiebreak.log.length) {
+        tbBits.push(h('button', {
+          class: 'btn btn-sm btn-ghost',
+          type: 'button',
+          disabled: busy,
+          on: { click: () => act('tiebreak/undo') },
+        }, 'Undo last tie-break answer'));
+      }
+      if (view.phase === 'tiebreak') {
+        tbBits.push(h('button', {
+          class: 'btn btn-sm btn-ghost',
+          type: 'button',
+          disabled: busy,
+          on: { click: confirmCancelTiebreak },
+        }, 'Cancel tie-break'));
+      }
+      if (tbBits.length) body.appendChild(drawerSection('Tie-break', tbBits));
+    }
+
+    // Go to a round: replay just that round from its introduction.
+    if (view.phase !== 'lobby') {
+      const goBits = view.rounds.map((r) => h('button', {
+        class: 'btn btn-sm btn-ghost',
         type: 'button',
         disabled: busy,
-        on: { click: confirmCancelTiebreak },
-      }, 'Cancel tie-break')));
-    const bar = h('div', { class: 'action-bar' });
-    bar.appendChild(groups);
-    main.appendChild(bar);
+        on: { click: () => confirmGoToRound(r) },
+      }, 'Round ' + roman(r.round) + ' · ' + r.title));
+      body.appendChild(drawerSection('Go to a round', goBits,
+        h('p', { class: 'muted' }, 'Replay a question round from its first question. Only that round’s points and Clean Sweep bonus are cleared — every other round, Rapid Fire points, Faith Cards and score corrections are kept. Each button asks for a confirmation, and "Undo last step" puts it back.')));
+    }
+
+    // Endings.
+    const endBits = [];
+    if (view.phase === 'round-intro' || view.phase === 'question' || view.phase === 'revealed') {
+      endBits.push(h('button', {
+        class: 'btn btn-sm btn-ghost',
+        type: 'button',
+        disabled: busy,
+        on: { click: confirmEndRound },
+      }, 'End this round early'));
+    }
+    if (view.phase !== 'lobby' && view.phase !== 'final') {
+      endBits.push(h('button', {
+        class: 'btn btn-sm btn-ghost',
+        type: 'button',
+        disabled: busy,
+        on: { click: confirmEndQuiz },
+      }, 'End the whole quiz early'));
+    }
+    endBits.push(h('button', {
+      class: 'btn btn-sm btn-ghost',
+      type: 'button',
+      disabled: busy,
+      on: { click: confirmReset },
+    }, 'Start again from the beginning'));
+    body.appendChild(drawerSection('End or restart', endBits,
+      h('p', { class: 'muted' }, 'Each of these asks for a confirmation first. "Start again from the beginning" also asks you to type RESET.')));
+
+    const backdrop = h('div', {
+      class: 'drawer-backdrop',
+      on: { click: () => { moreOpen = false; render(); } },
+    });
+    const wrap = h('div', { class: 'drawer-wrap' }, backdrop, drawer);
+    return wrap;
+  }
+
+  function renameForm(team) {
+    if (!renameDraft[team.seat]) {
+      renameDraft[team.seat] = { teamName: team.name || '', captain: team.captain || '' };
+    }
+    const draft = renameDraft[team.seat];
+    const nameInput = h('input', {
+      class: 'text-input text-input-name',
+      type: 'text',
+      maxlength: '24',
+      autocomplete: 'off',
+      value: draft.teamName,
+      'aria-label': 'Team ' + team.label + ' name',
+      disabled: busy,
+      on: { input: (e) => { draft.teamName = e.target.value; } },
+    });
+    const capInput = h('input', {
+      class: 'text-input text-input-name',
+      type: 'text',
+      maxlength: '24',
+      autocomplete: 'off',
+      value: draft.captain,
+      'aria-label': 'Team ' + team.label + " Captain's name",
+      disabled: busy,
+      on: { input: (e) => { draft.captain = e.target.value; } },
+    });
+    return h('div', { class: 'card-soft rename-form' },
+      h('div', { class: 'admin-form-row' },
+        nameInput,
+        capInput,
+        h('button', {
+          class: 'btn btn-sm',
+          type: 'button',
+          disabled: busy,
+          on: { click: () => saveRename(team.seat) },
+        }, 'Save names')));
+  }
+
+  async function saveRename(seat) {
+    const draft = renameDraft[seat];
+    if (!draft || busy) return;
+    const teamName = draft.teamName.trim();
+    const captain = draft.captain.trim();
+    if (!teamName || !captain) {
+      notice = { kind: 'error', text: 'Team name and Captain name are both required.' };
+      render();
+      return;
+    }
+    if (Array.from(teamName).length > 24 || Array.from(captain).length > 24) {
+      notice = { kind: 'error', text: 'Names must be 1 to 24 characters.' };
+      render();
+      return;
+    }
+    const ok = await act('rename-seat', { seat, teamName, captain });
+    if (ok) delete renameDraft[seat];
+    render();
+  }
+
+  function confirmReplaceLaptop(team) {
+    openConfirm({
+      title: 'Move Team ' + team.label + ' to a new laptop?',
+      body: 'The old laptop is signed out. On the new laptop, open the quiz address and tap "Team ' + team.label + ' — ' + (team.name || '') + ' · tap to continue". The team name, score, Faith Cards and turn are kept — nothing to retype.',
+      confirmLabel: 'Use a new laptop',
+      onConfirm: () => act('replace-laptop', { seat: team.seat }),
+    });
+  }
+
+  function confirmRemoveTeam(team) {
+    openConfirm({
+      title: 'Remove Team ' + team.label + '?',
+      body: 'Team ' + team.label + ' — ' + team.name + ' will be removed from the lobby and its laptop will go back to the join screen. Its name and Faith Cards are cleared.',
+      confirmLabel: 'Remove this team',
+      danger: true,
+      onConfirm: () => {
+        delete renameDraft[team.seat];
+        act('release-seat', { seat: team.seat });
+      },
+    });
+  }
+
+  function correctionPanel() {
+    const box = h('div', { class: 'card-soft correction-panel' });
+    const select = h('select', {
+      class: 'text-input',
+      'aria-label': 'Team to correct',
+      on: { change: (e) => { correctionDraft.seat = Number(e.target.value); } },
+    });
+    for (const team of view.teams) {
+      if (!team.joined) continue;
+      select.appendChild(h('option', {
+        value: String(team.seat),
+        selected: team.seat === correctionDraft.seat,
+      }, 'Team ' + team.label + (team.name ? ' — ' + team.name : '')));
+    }
+    const input = h('input', {
+      class: 'text-input text-input-narrow',
+      type: 'number',
+      step: '1',
+      value: correctionDraft.delta,
+      placeholder: 'e.g. 5 or -3',
+      'aria-label': 'Points to add or take away',
+      on: { input: (e) => { correctionDraft.delta = e.target.value; } },
+    });
+    box.appendChild(h('div', { class: 'admin-form-row' },
+      select,
+      input,
+      h('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        disabled: busy,
+        on: { click: applyCorrection },
+      }, 'Apply correction')));
+    return box;
+  }
+
+  async function applyCorrection() {
+    const ok = await act('correct-score', { seat: correctionDraft.seat, delta: Number(correctionDraft.delta) });
+    if (ok) {
+      correctionDraft.delta = '';
+      render();
+    }
+  }
+
+  const TIMER_STAGE_LABELS = {
+    clue1: 'Riddle',
+    clue2: 'Emoji clue',
+    letters: 'Jumbled letters',
+    clue: 'Bible-reference clue',
+    saying: 'Jumbled saying',
+    answer: 'Buzzer answer',
+    open: 'Open picture',
+    hint: 'Hint',
+    options: 'Four options',
+  };
+
+  function roundTimerControls(round) {
+    const cfg = round.timerConfig;
+    if (!cfg || !Object.keys(cfg.defaults).length) return null;
+    const key = String(round.number);
+    if (timerConfigDraft.key !== key) {
+      timerConfigDraft = { key, enabled: cfg.enabled, seconds: { ...cfg.seconds } };
+    }
+    const draft = timerConfigDraft;
+    const box = h('div', { class: 'timer-config' });
+    box.appendChild(h('p', { class: 'muted' }, 'These seconds apply to every question in this round and show on all four team screens.'));
+    const toggle = h('input', {
+      type: 'checkbox',
+      checked: draft.enabled,
+      'aria-label': 'Automatic countdown on team screens',
+      on: { change: (e) => { draft.enabled = e.target.checked; } },
+    });
+    box.appendChild(h('label', { class: 'timer-config-toggle' }, toggle,
+      h('span', null, 'Automatic countdown on team screens')));
+    const rows = h('div', { class: 'timer-config-rows' });
+    const inputs = {};
+    for (const key2 of Object.keys(cfg.defaults)) {
+      const input = h('input', {
+        type: 'number',
+        min: '5',
+        max: '300',
+        step: '1',
+        class: 'timer-input',
+        value: String(draft.seconds[key2] != null ? draft.seconds[key2] : cfg.seconds[key2]),
+        'aria-label': 'Seconds for ' + (TIMER_STAGE_LABELS[key2] || key2),
+        on: { input: (e) => { draft.seconds[key2] = e.target.value; } },
+      });
+      inputs[key2] = input;
+      rows.appendChild(h('label', { class: 'timer-config-row' },
+        h('span', { class: 'timer-config-name' }, TIMER_STAGE_LABELS[key2] || key2),
+        input,
+        h('span', { class: 'muted' }, 'sec · default ' + cfg.defaults[key2])));
+    }
+    box.appendChild(rows);
+    box.appendChild(h('div', { class: 'timer-config-actions' },
+      h('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        disabled: busy,
+        on: {
+          click: () => {
+            const seconds = {};
+            for (const k of Object.keys(inputs)) seconds[k] = Number(draft.seconds[k] != null ? draft.seconds[k] : inputs[k].value);
+            act('round-timer', { enabled: draft.enabled, seconds });
+          },
+        },
+      }, 'Save countdown'),
+      h('button', {
+        class: 'btn btn-sm btn-ghost',
+        type: 'button',
+        disabled: busy,
+        on: {
+          click: () => {
+            timerConfigDraft = { key: '', enabled: null, seconds: {} };
+            act('round-timer', { enabled: true, seconds: { ...cfg.defaults } });
+          },
+        },
+      }, 'Back to defaults')));
+    return box;
+  }
+
+  function startTimer() {
+    if (busy) return;
+    const raw = String(timerDraft.value == null ? '' : timerDraft.value).trim();
+    const seconds = Number(raw);
+    if (!raw || !Number.isInteger(seconds) || seconds < 5 || seconds > 300) {
+      notice = { kind: 'error', text: 'Timer seconds must be a whole number from 5 to 300.' };
+      render();
+      return;
+    }
+    act('timer/start', { seconds });
+  }
+
+  function confirmGoToRound(r) {
+    const name = 'Round ' + roman(r.round) + ' · ' + r.title;
+    openConfirm({
+      title: 'Go to ' + name + '?',
+      body: 'Replay ' + r.title + ' from question 1. This clears ' + name + '’s points and its Clean Sweep bonus only. All other rounds, Rapid Fire points, Faith Cards and score corrections stay exactly as they are. The quiz returns to the ' + name + ' introduction. You can put everything back with "Undo last step".',
+      confirmLabel: 'Go to ' + name,
+      danger: true,
+      onConfirm: () => { moreOpen = false; act('go-to-round', { round: r.round }); },
+    });
+  }
+
+  function confirmEndRound() {
+    openConfirm({
+      title: 'End this round early?',
+      body: 'The remaining questions of this round are skipped. They score nothing and block the Clean Sweep bonus. The round summary is shown next.',
+      confirmLabel: 'End this round early',
+      danger: true,
+      onConfirm: () => { moreOpen = false; act('end-round'); },
+    });
+  }
+
+  function confirmEndQuiz() {
+    openConfirm({
+      title: 'End the whole quiz early?',
+      body: 'The quiz jumps straight to the final standings. Remaining rounds and questions are skipped and score nothing.',
+      confirmLabel: 'End the whole quiz early',
+      danger: true,
+      onConfirm: () => { moreOpen = false; act('end-quiz'); },
+    });
+  }
+
+  function confirmReset() {
+    openConfirm({
+      title: 'Start again from the beginning?',
+      body: 'All four team laptops are signed out, every score, answer and Faith Card is erased, and the quiz returns to the joining screen. This cannot be undone.',
+      confirmLabel: 'Start again from the beginning',
+      danger: true,
+      requireText: 'RESET',
+      onConfirm: () => {
+        renameDraft = {};
+        timerDraft = { key: '', value: '' };
+        rapidDraft = {};
+        timerConfigDraft = { key: '', enabled: null, seconds: {} };
+        correctionOpen = false;
+        correctionDraft = { seat: 0, delta: '' };
+        moreOpen = false;
+        renameSeatOpen = null;
+        otherPointsOpen = {};
+        notice = null;
+        act('reset');
+      },
+    });
   }
 
   function confirmCancelTiebreak() {

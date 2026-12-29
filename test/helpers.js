@@ -36,14 +36,6 @@ function expectStatus(fn, status) {
   assert.throws(fn, (err) => err instanceof engine.EngineError && err.status === status);
 }
 
-// Marks every seat except the owner as missed at the current step.
-function missOtherSeats(state, owner) {
-  const c = state.current;
-  for (let seat = 0; seat < 4; seat++) {
-    if (seat !== owner && c.seats[seat].status === 'answering') engine.noAnswer(state, { seat });
-  }
-}
-
 function advanceLadder(state) {
   const c = state.current;
   if (c.stage === 'open') engine.showHint(state);
@@ -51,11 +43,14 @@ function advanceLadder(state) {
   else engine.releaseClue(state);
 }
 
-// Walks the clue/hint/option ladder with the other seats missing until the
-// question can be revealed. The owner must already be locked (correct or picked).
+// Drives the answering team down the clue ladder with Wrong verdicts until
+// the question can be revealed. A Correct verdict already makes it revealable.
 function settleToReveal(state, owner) {
   while (!engine.canReveal(state)) {
-    missOtherSeats(state, owner);
+    const c = state.current;
+    if (c.status === 'answering' || c.status === 'pending') {
+      engine.judge(state, { seat: owner, correct: false });
+    }
     if (!engine.canReveal(state)) advanceLadder(state);
   }
 }
@@ -72,7 +67,6 @@ function playRound(state, rounds, opts = {}) {
       const owner = c.teamId;
       engine.submitAnswer(state, { seat: owner, text: 'typed answer' });
       engine.judge(state, { seat: owner, correct: true });
-      settleToReveal(state, owner);
     }
     engine.reveal(state);
     engine.nextQuestion(state, rounds);
@@ -92,7 +86,6 @@ module.exports = {
   makeGame,
   startsWithRoundIntro,
   expectStatus,
-  missOtherSeats,
   advanceLadder,
   settleToReveal,
   playRound,

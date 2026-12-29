@@ -9,8 +9,6 @@ const {
   expectStatus,
   loadRounds,
   playRound,
-  missOtherSeats,
-  settleToReveal,
 } = require('./helpers.js');
 
 const NOW = 1_000_000;
@@ -124,14 +122,13 @@ test('lobby rename and release seat', () => {
   assert.equal(engine.authTeam(state, 2, 'new-token').name, 'Eagles');
 });
 
-test('Round I: all four teams get the riddle; a correct answer scores 10 and the emoji clue stays hidden', () => {
+test('Round I: every laptop shows the riddle, but only the named team answers and scores', () => {
   const { state, rounds } = startsWithRoundIntro();
   engine.beginQuestion(state, rounds);
   const q = rounds[0].questions[0];
   assert.equal(state.current.stage, 'clue1');
-  assert.equal(state.current.teamId, 0); // owner seat for display and Clean Sweep
-  assert.equal(state.current.status, null);
-  assert.deepEqual(state.current.seats.map((s) => s.status), ['answering', 'answering', 'answering', 'answering']);
+  assert.equal(state.current.teamId, 0); // r1q1 belongs to Team A
+  assert.equal(state.current.status, 'answering');
 
   const own = view(state, rounds, 0);
   assert.equal(own.question.riddle, q.clue1);
@@ -143,12 +140,15 @@ test('Round I: all four teams get the riddle; a correct answer scores 10 and the
   assert.equal(ownJson.includes('Caesarea'), false);
   assert.equal(ownJson.includes('Captain 1'), false);
 
-  // Every other team receives the same riddle at the same time, with its own status.
+  // The other three teams see the same riddle and timer, with a watching banner.
   const other = view(state, rounds, 1);
   assert.equal(other.question.riddle, q.clue1);
-  assert.equal(other.question.canSubmit, true);
-  assert.equal(other.question.teamLabel, 'B');
-  assert.equal(other.turn, undefined);
+  assert.equal(other.question.canSubmit, false);
+  assert.equal(other.question.watching, true);
+  assert.equal(other.question.status, 'watching');
+  assert.equal(other.question.turnTeam, 'A');
+  assert.equal(other.question.submitted, null);
+  assert.deepEqual(other.turn, { team: 'A', timer: null });
   const otherJson = JSON.stringify(other);
   assert.equal(otherJson.includes(q.clue2Emoji), false);
   assert.equal(otherJson.includes('Caesarea'), false);
@@ -156,43 +156,35 @@ test('Round I: all four teams get the riddle; a correct answer scores 10 and the
 
   const admin = engine.adminView(state, rounds, NOW);
   assert.equal(admin.current.question.answer, q.answer);
-  assert.equal(admin.current.address, null);
-  assert.equal(admin.current.simultaneous, true);
+  assert.equal(admin.current.address, 0);
   assert.equal(admin.canReveal, false);
   assert.equal(JSON.stringify(admin).includes('token-'), false);
 
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: '   ' }), 400);
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: 'x'.repeat(501) }), 400);
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: 42 }), 400);
+  // The server refuses the other teams — not just a hidden answer box.
+  expectStatus(() => engine.submitAnswer(state, { seat: 1, text: 'Bethlehem' }), 409);
+  expectStatus(() => engine.judge(state, { seat: 1, correct: true }), 409);
+  expectStatus(() => engine.noAnswer(state, { seat: 1 }), 409);
 
   engine.submitAnswer(state, { seat: 0, text: '  Caesarea   Philippi ' });
-  assert.equal(state.current.seats[0].status, 'pending');
-  assert.equal(state.current.seats[0].answer.text, 'Caesarea Philippi');
-  assert.equal(state.current.seats[1].status, 'answering'); // other teams unaffected
+  assert.equal(state.current.status, 'pending');
+  assert.equal(state.current.answer.text, 'Caesarea Philippi');
   assert.equal(view(state, rounds, 0).question.status, 'pending');
   assert.equal(view(state, rounds, 0).question.submitted, 'Caesarea Philippi');
-  assert.equal(view(state, rounds, 1).question.submitted, null);
+  assert.equal(view(state, rounds, 1).question.submitted, null); // B never sees A's typed answer
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: 'again' }), 409);
   expectStatus(() => engine.reveal(state), 409);
-  expectStatus(() => engine.judge(state, { seat: 1, correct: true }), 409); // nothing submitted by B
   expectStatus(() => engine.judge(state, { seat: 0, correct: 'yes' }), 400);
 
   engine.judge(state, { seat: 0, correct: true });
   assert.deepEqual(state.results.r1q1, { bySeat: { 0: { points: 10, stage: 'clue1', faithCard: false } } });
-  assert.equal(state.current.seats[0].status, 'correct');
-  assert.equal(engine.canReveal(state), false); // three teams still answering
+  assert.equal(state.current.status, 'correct');
+  assert.equal(engine.canReveal(state), true); // one team per question: the verdict settles it
   expectStatus(() => engine.judge(state, { seat: 0, correct: true }), 409);
-  expectStatus(() => engine.releaseClue(state), 409); // no team has missed the first clue yet
+  expectStatus(() => engine.releaseClue(state), 409); // a Correct verdict does not unlock the clue
   assert.equal(view(state, rounds, 0).question.award.points, 10);
-
-  missOtherSeats(state, 0);
-  assert.equal(engine.canReveal(state), false); // a miss at clue1 means the emoji clue comes next
-  engine.releaseClue(state);
-  assert.equal(state.current.seats[0].status, 'correct'); // the scoring team stays locked
-  assert.equal(state.current.seats[1].status, 'answering'); // missed teams retry at clue2
-  assert.equal(view(state, rounds, 0).question.emoji, undefined); // correct team never receives the emoji
-  missOtherSeats(state, 0);
-  assert.equal(engine.canReveal(state), true);
 
   engine.reveal(state);
   assert.equal(state.phase, 'revealed');
@@ -202,7 +194,7 @@ test('Round I: all four teams get the riddle; a correct answer scores 10 and the
   assert.equal(ownReveal.ownResult.points, 10);
   assert.equal(ownReveal.ownTotal, 10);
   assert.deepEqual(ownReveal.scorers, [{ seat: 0, label: 'A', points: 10, faithCard: false }]);
-  assert.equal(ownReveal.addressedTeam, null);
+  assert.equal(ownReveal.addressedTeam, 'A');
   assert.equal(view(state, rounds, 1).reveal.ownResult.points, 0);
   assert.equal(view(state, rounds, 1).reveal.answer, q.answer);
   expectStatus(() => engine.releaseClue(state), 409);
@@ -215,14 +207,14 @@ test('Round I: all four teams get the riddle; a correct answer scores 10 and the
   assert.equal(state.current.stage, 'clue1');
 });
 
-test('Round I: a miss unlocks the emoji clue for 5 points; reveal is gated', () => {
+test('Round I: a Wrong verdict unlocks the emoji clue for 5; the same team tries again', () => {
   const game = startsWithRoundIntro();
   const { state, rounds } = game;
   const q = rounds[0].questions[0];
   engine.beginQuestion(state, rounds);
   engine.submitAnswer(state, { seat: 0, text: 'Jerusalem' });
   engine.judge(state, { seat: 0, correct: false });
-  assert.equal(state.current.seats[0].status, 'missed');
+  assert.equal(state.current.status, 'missed');
   assert.equal(state.results.r1q1, undefined);
   assert.equal(engine.canReveal(state), false);
   expectStatus(() => engine.reveal(state), 409);
@@ -230,48 +222,39 @@ test('Round I: a miss unlocks the emoji clue for 5 points; reveal is gated', () 
   expectStatus(() => engine.showOptions(state), 409);
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: 'x' }), 409);
 
-  // One miss is enough: the emoji can be released while the other teams are still answering.
-  engine.submitAnswer(state, { seat: 2, text: 'Antioch' }); // C sent an answer at clue1, not judged yet
+  // The clue unlocks only after the Wrong verdict; the same team retries at clue2.
   engine.releaseClue(state);
   assert.equal(state.current.stage, 'clue2');
-  assert.equal(state.current.seats[0].status, 'answering'); // the missed team retries at clue2
-  assert.equal(state.current.seats[0].answer, null);
-  assert.equal(state.current.seats[1].status, 'answering'); // B keeps answering, now at clue2
-  assert.equal(state.current.seats[2].status, 'pending'); // C's clue1 answer still awaits judging
+  assert.equal(state.current.status, 'answering');
+  assert.equal(state.current.answer, null);
   const own = view(state, rounds, 0);
   assert.equal(own.question.emoji, q.clue2Emoji);
   assert.equal(own.question.submitted, null);
-  assert.equal(view(state, rounds, 2).question.emoji, q.clue2Emoji); // answering and pending teams see the clue
-  assert.equal(view(state, rounds, 2).question.submitted, 'Antioch'); // C still sees its sent answer
+  // Watching teams see the released emoji too, but never an answer box.
+  const watcher = view(state, rounds, 2);
+  assert.equal(watcher.question.emoji, q.clue2Emoji);
+  assert.equal(watcher.question.canSubmit, false);
+  assert.equal(watcher.question.watching, true);
   expectStatus(() => engine.releaseClue(state), 409);
-  expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409);
+  expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409); // advancing clears the undo stack
 
-  // C's answer was sent at clue1, so it earns clue1 points even after the early release.
-  engine.judge(state, { seat: 2, correct: true });
-  assert.deepEqual(state.results.r1q1.bySeat[2], { points: 10, stage: 'clue1', faithCard: false });
-  assert.equal(state.current.seats[2].status, 'correct');
-  assert.equal(view(state, rounds, 2).question.emoji, undefined); // once correct, the emoji disappears for C
-
-  engine.submitAnswer(state, { seat: 0, text: 'Caesarea' });
+  engine.submitAnswer(state, { seat: 0, text: 'Caesarea Philippi' });
   engine.judge(state, { seat: 0, correct: true });
-  assert.deepEqual(state.results.r1q1.bySeat[0], { points: 5, stage: 'clue2', faithCard: false });
-  missOtherSeats(state, 0);
+  assert.deepEqual(state.results.r1q1, { bySeat: { 0: { points: 5, stage: 'clue2', faithCard: false } } });
+  assert.equal(view(state, rounds, 0).question.emoji, undefined); // the scoring team never sees the emoji again
   engine.reveal(state);
   assert.equal(view(state, rounds, 0).reveal.ownResult.points, 5);
 
   engine.nextQuestion(state, rounds);
   expectStatus(() => engine.beginQuestion(state, rounds), 409);
   engine.noAnswer(state, { seat: 1 });
-  assert.equal(state.current.seats[1].status, 'missed');
-  missOtherSeats(state, 1);
+  assert.equal(state.current.status, 'missed');
   engine.releaseClue(state);
   assert.equal(state.current.stage, 'clue2');
   engine.noAnswer(state, { seat: 1 });
-  assert.equal(engine.canReveal(state), false); // other seats still answering
-  missOtherSeats(state, 1);
-  assert.equal(engine.canReveal(state), true);
+  assert.equal(engine.canReveal(state), true); // missed at the last step
   engine.undoJudge(state, { seat: 1 });
-  assert.equal(state.current.seats[1].status, 'answering');
+  assert.equal(state.current.status, 'answering');
   engine.noAnswer(state, { seat: 1 });
   engine.reveal(state);
   assert.equal(view(state, rounds, 1).reveal.ownResult.points, 0);
@@ -285,7 +268,7 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   assert.equal(state.roundIndex, 1);
   assert.equal(view(state, rounds, 0).round.title, 'Unscramble');
 
-  // r2q1 — Team A owns the word; all four teams see the letters, A answers first.
+  // r2q1 — Team A owns the word; all four laptops see the letters, only A answers.
   engine.beginQuestion(state, rounds);
   const q1 = rounds[1].questions[0];
   let own = view(state, rounds, 0);
@@ -296,10 +279,10 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   assert.equal(JSON.stringify(own).includes('FORGIVE'), false);
   assert.equal(JSON.stringify(own).includes('Matthew 6:14'), false);
   assert.equal(view(state, rounds, 3).question.letters, q1.letters);
+  assert.equal(view(state, rounds, 3).question.canSubmit, false); // D watches
   engine.submitAnswer(state, { seat: 0, text: 'FORGIVE' });
   engine.judge(state, { seat: 0, correct: true });
   assert.equal(state.results.r2q1.bySeat[0].points, 10);
-  settleToReveal(state, 0);
   engine.reveal(state);
   assert.equal(view(state, rounds, 0).reveal.answer, 'FORGIVE');
   engine.nextQuestion(state, rounds);
@@ -307,7 +290,6 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   // r2q2 — Team B word, missed letters then reference clue for 5.
   engine.noAnswer(state, { seat: 1 });
   expectStatus(() => engine.reveal(state), 409);
-  missOtherSeats(state, 1);
   engine.releaseClue(state);
   assert.equal(state.current.stage, 'clue');
   own = view(state, rounds, 1);
@@ -316,7 +298,6 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   engine.submitAnswer(state, { seat: 1, text: 'DISCIPLE' });
   engine.judge(state, { seat: 1, correct: true });
   assert.deepEqual(state.results.r2q2, { bySeat: { 1: { points: 5, stage: 'clue', faithCard: false } } });
-  missOtherSeats(state, 1);
   engine.reveal(state);
   engine.nextQuestion(state, rounds);
 
@@ -324,7 +305,6 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   for (const seat of [2, 3]) {
     engine.submitAnswer(state, { seat, text: 'x' });
     engine.judge(state, { seat, correct: true });
-    settleToReveal(state, seat);
     engine.reveal(state);
     engine.nextQuestion(state, rounds);
   }
@@ -338,17 +318,14 @@ test('Round II: word paths (10 then 5 after the reference clue) and the saying p
   engine.submitAnswer(state, { seat: 0, text: 'You are the light of the world.' });
   engine.judge(state, { seat: 0, correct: true });
   assert.deepEqual(state.results.r2q5, { bySeat: { 0: { points: 10, stage: 'saying', faithCard: false } } });
-  missOtherSeats(state, 0);
   engine.reveal(state);
   engine.nextQuestion(state, rounds);
 
-  // r2q6 — Team B saying, missed; sayings have no clue.
+  // r2q6 — Team B saying, missed; sayings have no clue, so the verdict settles it.
   engine.submitAnswer(state, { seat: 1, text: 'wrong' });
   engine.judge(state, { seat: 1, correct: false });
   expectStatus(() => engine.releaseClue(state), 409);
-  assert.equal(engine.canReveal(state), false); // the other teams still have their try
-  missOtherSeats(state, 1);
-  assert.equal(engine.canReveal(state), true);
+  assert.equal(engine.canReveal(state), true); // missed at the only step
   engine.reveal(state);
   assert.equal(view(state, rounds, 1).reveal.ownResult.points, 0);
 });
@@ -386,7 +363,9 @@ test('Round III: buzz locks the others, pick-team works, oral judging, no-buzz r
   assert.equal(state.current.teamId, 2);
   assert.equal(state.current.stage, 'answering');
   assert.equal(state.current.status, 'answering');
-  assert.equal(view(state, rounds, 2).question.quote, q1.quote);
+  // Round III is oral: even the buzzed team only hears the verse, never reads it.
+  assert.equal(view(state, rounds, 2).question.quote, undefined);
+  assert.equal(JSON.stringify(view(state, rounds, 2)).includes(q1.quote), false);
   assert.equal(view(state, rounds, 2).question.canSubmit, true);
   assert.equal(view(state, rounds, 0).buzz, undefined);
   assert.deepEqual(view(state, rounds, 0).turn, { team: 'C', timer: null });
@@ -444,7 +423,7 @@ test('Round IV: open (10), hint (5) and options (2 or 0) with hidden option corr
   assert.equal(view(state, rounds, 0).round.title, 'Visual Round');
   const qs = rounds[3].questions;
 
-  // r4q1 — Team A owns it; all four teams see the picture, A goes to a wrong option.
+  // r4q1 — Team A owns it; all four laptops see the picture, only A answers.
   engine.beginQuestion(state, rounds);
   let own = view(state, rounds, 0);
   assert.equal(own.question.kind, 'visual');
@@ -458,17 +437,19 @@ test('Round IV: open (10), hint (5) and options (2 or 0) with hidden option corr
   const otherOpen = view(state, rounds, 1);
   assert.equal(otherOpen.question.image, qs[0].image); // every team sees the picture
   assert.equal(otherOpen.question.hint, undefined);
+  assert.equal(otherOpen.question.canSubmit, false); // but only Team A answers
+  assert.equal(otherOpen.question.watching, true);
   assert.equal(JSON.stringify(otherOpen).includes(qs[0].hint), false);
 
   expectStatus(() => engine.pickOption(state, rounds, { seat: 0, index: 0 }), 409);
+  expectStatus(() => engine.pickOption(state, rounds, { seat: 1, index: 0 }), 409); // not B's question
   engine.noAnswer(state, { seat: 0 });
   assert.equal(engine.canReveal(state), false);
   expectStatus(() => engine.reveal(state), 409);
   expectStatus(() => engine.showOptions(state), 409);
-  engine.showHint(state); // one miss is enough; the other teams are still answering
-  assert.equal(state.current.seats[1].status, 'answering');
+  engine.showHint(state); // the Wrong verdict (Pass) unlocks the hint for the same team
   assert.equal(state.current.stage, 'hint');
-  assert.equal(state.current.seats[0].status, 'answering');
+  assert.equal(state.current.status, 'answering');
   own = view(state, rounds, 0);
   assert.equal(own.question.hint, qs[0].hint);
   assert.equal(own.question.options, undefined);
@@ -477,32 +458,30 @@ test('Round IV: open (10), hint (5) and options (2 or 0) with hidden option corr
   expectStatus(() => engine.reveal(state), 409);
 
   engine.noAnswer(state, { seat: 0 });
-  missOtherSeats(state, 0);
   engine.showOptions(state);
   assert.equal(state.current.stage, 'options');
-  assert.equal(state.current.seats[0].status, 'answering');
+  assert.equal(state.current.status, 'answering');
   own = view(state, rounds, 0);
   assert.deepEqual(own.question.options, qs[0].options);
   assert.equal(own.question.correctIndex, undefined);
   assert.equal(own.question.canSubmit, false);
   assert.equal(JSON.stringify(own).includes('correctIndex'), false);
-  assert.deepEqual(view(state, rounds, 1).question.options, qs[0].options); // every team picks
+  assert.deepEqual(view(state, rounds, 1).question.options, qs[0].options); // watchers see the options too
+  assert.equal(view(state, rounds, 1).question.canSubmit, false);
   expectStatus(() => engine.pickOption(state, rounds, { seat: 0, index: 4 }), 400);
   expectStatus(() => engine.pickOption(state, rounds, { seat: 0, index: '1' }), 400);
 
   engine.pickOption(state, rounds, { seat: 0, index: 1 });
-  assert.equal(state.current.seats[0].status, 'missed');
+  assert.equal(state.current.status, 'missed'); // a wrong tap is marked automatically
   assert.equal(state.results.r4q1, undefined);
   const locked = view(state, rounds, 0).question;
-  assert.equal(locked.status, 'locked');
+  assert.equal(locked.status, 'locked'); // the view never says whether the tap was right before the reveal
   assert.equal(locked.award, undefined);
-  assert.equal(JSON.stringify(view(state, rounds, 0)).includes('"correct"'), false);
+  assert.equal(JSON.stringify(view(state, rounds, 0)).includes('correctIndex'), false);
   expectStatus(() => engine.pickOption(state, rounds, { seat: 0, index: 0 }), 409);
   expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409);
-  expectStatus(() => engine.judge(state, { seat: 0, correct: true }), 409);
-  assert.equal(engine.canReveal(state), false); // three teams still choosing
-  missOtherSeats(state, 0);
-  assert.equal(engine.canReveal(state), true);
+  expectStatus(() => engine.judge(state, { seat: 0, correct: true }), 409); // the tap already settled it
+  assert.equal(engine.canReveal(state), true); // missed at the last step
   engine.reveal(state);
   const rev = view(state, rounds, 0).reveal;
   assert.equal(rev.correctIndex, qs[0].correctIndex);
@@ -512,31 +491,26 @@ test('Round IV: open (10), hint (5) and options (2 or 0) with hidden option corr
 
   // r4q2 — Team B: miss open, miss hint, pick the right option for 2 points.
   engine.noAnswer(state, { seat: 1 });
-  missOtherSeats(state, 1);
   engine.showHint(state);
   engine.noAnswer(state, { seat: 1 });
-  missOtherSeats(state, 1);
   engine.showOptions(state);
   engine.pickOption(state, rounds, { seat: 1, index: qs[1].correctIndex });
-  assert.equal(state.current.seats[1].status, 'correct');
+  assert.equal(state.current.status, 'correct');
   assert.deepEqual(state.results.r4q2, { bySeat: { 1: { points: 2, stage: 'options', faithCard: false } } });
   const hidden = view(state, rounds, 1).question;
   assert.equal(hidden.status, 'locked');
-  assert.equal(hidden.award, undefined);
-  assert.equal(JSON.stringify(view(state, rounds, 1)).includes('"correct"'), false);
-  missOtherSeats(state, 1);
+  assert.equal(hidden.award, undefined); // option points are shown at the reveal, not before
+  assert.equal(JSON.stringify(view(state, rounds, 1)).includes('correctIndex'), false);
   engine.reveal(state);
   assert.equal(view(state, rounds, 1).reveal.ownResult.points, 2);
   engine.nextQuestion(state, rounds);
 
   // r4q3 — Team C: miss open, hint answer for 5.
   engine.noAnswer(state, { seat: 2 });
-  missOtherSeats(state, 2);
   engine.showHint(state);
   engine.submitAnswer(state, { seat: 2, text: 'The fig tree withers' });
   engine.judge(state, { seat: 2, correct: true });
   assert.deepEqual(state.results.r4q3, { bySeat: { 2: { points: 5, stage: 'hint', faithCard: false } } });
-  settleToReveal(state, 2);
   engine.reveal(state);
   engine.nextQuestion(state, rounds);
 
@@ -544,11 +518,10 @@ test('Round IV: open (10), hint (5) and options (2 or 0) with hidden option corr
   engine.submitAnswer(state, { seat: 3, text: 'The empty tomb' });
   engine.judge(state, { seat: 3, correct: true });
   assert.deepEqual(state.results.r4q4, { bySeat: { 3: { points: 10, stage: 'open', faithCard: false } } });
-  settleToReveal(state, 3);
   engine.reveal(state);
 });
 
-test('undo: reverses checking per team, restores the submitted text, clears on advance and reveal', () => {
+test('undo: reverses the verdict, restores the submitted text, clears on advance and reveal', () => {
   const { state, rounds } = startsWithRoundIntro();
   engine.beginQuestion(state, rounds);
 
@@ -556,30 +529,28 @@ test('undo: reverses checking per team, restores the submitted text, clears on a
   engine.judge(state, { seat: 0, correct: true });
   assert.equal(state.results.r1q1.bySeat[0].points, 10);
   engine.undoJudge(state, { seat: 0 });
-  assert.equal(state.current.seats[0].status, 'pending');
+  assert.equal(state.current.status, 'pending');
   assert.equal(state.results.r1q1, undefined);
-  assert.equal(state.current.seats[0].answer.text, 'Caesarea');
+  assert.equal(state.current.answer.text, 'Caesarea');
   expectStatus(() => engine.submitAnswer(state, { seat: 0, text: 'more' }), 409);
 
   engine.judge(state, { seat: 0, correct: false });
-  assert.equal(state.current.seats[0].status, 'missed');
+  assert.equal(state.current.status, 'missed');
   engine.undoJudge(state, { seat: 0 });
-  assert.equal(state.current.seats[0].status, 'pending');
-  expectStatus(() => engine.undoJudge(state, { seat: 1 }), 409); // B has no verdict to undo
+  assert.equal(state.current.status, 'pending');
+  expectStatus(() => engine.undoJudge(state, { seat: 1 }), 409); // B is not answering this question
 
   engine.judge(state, { seat: 0, correct: false });
-  missOtherSeats(state, 0);
   engine.releaseClue(state);
-  expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409); // advance clears every undo stack
+  expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409); // advance clears the undo stack
   expectStatus(() => engine.undoJudge(state, { seat: 1 }), 409);
 
   engine.submitAnswer(state, { seat: 0, text: 'Caesarea Philippi' });
   engine.judge(state, { seat: 0, correct: true });
   assert.equal(state.results.r1q1.bySeat[0].points, 5);
   engine.undoJudge(state, { seat: 0 });
-  assert.equal(state.current.seats[0].status, 'pending');
+  assert.equal(state.current.status, 'pending');
   engine.judge(state, { seat: 0, correct: true });
-  missOtherSeats(state, 0);
   engine.reveal(state);
   expectStatus(() => engine.undoJudge(state, { seat: 0 }), 409);
   engine.nextQuestion(state, rounds);
@@ -605,7 +576,6 @@ test('round flow: actions are phase-guarded; finishRound makes the round summary
     const seat = state.current.teamId;
     engine.submitAnswer(state, { seat, text: 'x' });
     engine.judge(state, { seat, correct: true });
-    settleToReveal(state, seat);
     engine.reveal(state);
     expectStatus(() => engine.beginQuestion(state, rounds), 409);
     if (i < round.questions.length - 1) {
@@ -676,7 +646,6 @@ test('no-peek sanitizer: open clues never leak the answer to any team', () => {
         const seat = cc.teamId;
         engine.submitAnswer(state, { seat, text: 'x' });
         engine.judge(state, { seat, correct: true });
-        settleToReveal(state, seat);
       }
       engine.reveal(state);
       for (const s of [0, 1, 2, 3]) {
@@ -691,14 +660,13 @@ test('no-peek sanitizer: open clues never leak the answer to any team', () => {
   assert.equal(state.phase, 'round-summary');
 });
 
-test('normalizeState migrates schema-1 saves to per-seat results and simultaneous questions', () => {
-  const legacy = engine.createState();
-  legacy.schema = 1;
-  legacy.phase = 'question';
-  legacy.roundIndex = 0;
-  legacy.qIndex = 0;
-  legacy.results = { r1q1: { team: 0, points: 10, stage: 'clue1', faithCard: false } };
-  legacy.current = {
+test('normalizeState stamps schema 3 and keeps the single-addressed question shape', () => {
+  const saved = engine.createState();
+  saved.phase = 'question';
+  saved.roundIndex = 0;
+  saved.qIndex = 0;
+  saved.results = { r1q1: { bySeat: { 0: { points: 10, stage: 'clue1', faithCard: false } } } };
+  saved.current = {
     kind: 'place',
     questionId: 'r1q1',
     index: 0,
@@ -706,31 +674,30 @@ test('normalizeState migrates schema-1 saves to per-seat results and simultaneou
     stage: 'clue1',
     status: 'pending',
     answer: { stage: 'clue1', text: 'Caesarea Philippi' },
-    undo: { 0: [] },
+    undo: {},
     buzzedTeam: null,
     doubledTeams: [],
     timer: null,
+    timedOut: false,
   };
-  const state = engine.normalizeState(legacy);
-  assert.equal(state.schema, 2);
-  assert.deepEqual(state.results.r1q1, { bySeat: { 0: { points: 10, stage: 'clue1', faithCard: false } } });
-  assert.equal(state.current.seats.length, 4);
-  assert.equal(state.current.seats[0].status, 'pending');
-  assert.equal(state.current.seats[0].answer.text, 'Caesarea Philippi');
-  assert.deepEqual(state.current.seats.slice(1).map((s) => s.status), ['missed', 'missed', 'missed']);
-  assert.equal(state.current.status, null);
-  assert.equal(state.current.answer, null);
-  assert.deepEqual(state.current.undo, {});
+  const state = engine.normalizeState(JSON.parse(JSON.stringify(saved)));
+  assert.equal(engine.SCHEMA, 3);
+  assert.equal(state.schema, 3);
+  assert.deepEqual(state.results.r1q1, saved.results.r1q1);
+  assert.equal(state.current.status, 'pending');
+  assert.equal(state.current.answer.text, 'Caesarea Philippi');
+  assert.equal(state.current.seats, undefined); // the per-seat model is gone
 
-  // A reference question from an old save keeps its single-addressed shape.
-  const legacyRef = engine.createState();
-  legacyRef.schema = 1;
-  legacyRef.current = { kind: 'reference', questionId: 'r3q1', index: 0, teamId: null, stage: 'buzzing', status: null, answer: null, undo: {}, buzzedTeam: null, doubledTeams: [], timer: null };
-  const refState = engine.normalizeState(legacyRef);
-  assert.equal(refState.current.seats, undefined);
+  // A reference question keeps its buzz-first shape: no team addressed yet.
+  const savedRef = engine.createState();
+  savedRef.current = { kind: 'reference', questionId: 'r3q1', index: 0, teamId: null, stage: 'buzzing', status: null, answer: null, undo: {}, buzzedTeam: null, doubledTeams: [], timer: null };
+  const refState = engine.normalizeState(savedRef);
+  assert.equal(refState.current.teamId, null);
+  assert.equal(refState.current.status, null);
+  assert.equal(refState.schema, 3);
 });
 
-test('auto countdown opens with the question, flags time out, and clears on undo/release', () => {
+test('auto countdown opens with the question, flags time out without a verdict, and clears on undo/release', () => {
   const { state, rounds } = startsWithRoundIntro();
   const now = 5000000;
   engine.beginQuestion(state, rounds, now);
@@ -740,25 +707,24 @@ test('auto countdown opens with the question, flags time out, and clears on undo
     assert.equal(engine.teamView(state, rounds, seat, now).question.timer.durationSec, 60);
   }
   assert.equal(engine.expireTimer(state, now + 60000), true);
-  assert.deepEqual(state.current.seats.map((s) => s.status), ['missed', 'missed', 'missed', 'missed']);
-  assert.deepEqual(state.current.seats.map((s) => s.timedOut), [true, true, true, true]);
+  assert.equal(state.current.status, 'answering'); // time out is not a Wrong verdict
+  assert.equal(state.current.timedOut, true);
   const timedOutView = engine.teamView(state, rounds, 0, now).question;
   assert.equal(timedOutView.timedOut, true);
   assert.equal(timedOutView.canSubmit, false);
+  const watcherView = engine.teamView(state, rounds, 1, now).question;
+  assert.equal(watcherView.watching, true);
+  assert.equal(watcherView.timedOut, false); // watching teams are never timed out
   engine.undoJudge(state, { seat: 0 });
-  assert.equal(state.current.seats[0].status, 'answering');
-  assert.equal(state.current.seats[0].timedOut, false);
-  engine.undoJudge(state, { seat: 1 });
-  assert.equal(state.current.seats[1].status, 'answering');
-  assert.equal(state.current.seats[1].timedOut, false);
-  engine.noAnswer(state, { seat: 1 });
-  assert.equal(state.current.seats[1].status, 'missed');
-  assert.equal(state.current.seats[1].timedOut, false);
+  assert.equal(state.current.status, 'answering');
+  assert.equal(state.current.timedOut, false);
+  engine.noAnswer(state, { seat: 0 });
+  assert.equal(state.current.status, 'missed');
   engine.releaseClue(state, rounds, now + 70000);
   assert.equal(state.current.stage, 'clue2');
   assert.equal(state.current.timer.durationSec, 30);
-  assert.equal(state.current.seats[2].status, 'answering');
-  assert.equal(state.current.seats[2].timedOut, false);
+  assert.equal(state.current.status, 'answering');
+  assert.equal(state.current.timedOut, false);
 });
 
 test('round countdown adjusts before the round starts and drives the auto timer', () => {
@@ -823,21 +789,28 @@ test('quizmaster can end a round early or stop the whole quiz', () => {
   expectStatus(() => engine.endRoundNow(state, rounds), 409);
 });
 
-test('a team judged correct sees neither the emoji nor the countdown after release', () => {
+test('after a Wrong verdict the same team retries with the emoji and a fresh countdown; watchers see them too', () => {
   const { state, rounds } = startsWithRoundIntro();
   const now = 8000000;
   engine.beginQuestion(state, rounds, now);
+  engine.submitAnswer(state, { seat: 0, text: 'Wrong place' });
+  engine.judge(state, { seat: 0, correct: false });
+  engine.releaseClue(state, rounds, now + 5000);
+  const retry = engine.teamView(state, rounds, 0, now + 6000).question;
+  assert.equal(retry.status, 'answering');
+  assert.ok(retry.emoji);
+  assert.ok(retry.timer);
+  assert.equal(retry.timer.durationSec, 30);
+  const watching = engine.teamView(state, rounds, 2, now + 6000).question;
+  assert.ok(watching.emoji);
+  assert.ok(watching.timer);
+  assert.equal(watching.timer.durationSec, 30);
+  assert.equal(watching.canSubmit, false);
+  // Once judged correct, the scoring team sees neither the emoji nor the countdown.
   engine.submitAnswer(state, { seat: 0, text: 'Caesarea Philippi' });
   engine.judge(state, { seat: 0, correct: true });
-  engine.submitAnswer(state, { seat: 1, text: 'Wrong place' });
-  engine.judge(state, { seat: 1, correct: false });
-  engine.releaseClue(state, rounds, now + 5000);
-  const correct = engine.teamView(state, rounds, 0, now + 6000).question;
+  const correct = engine.teamView(state, rounds, 0, now + 7000).question;
   assert.equal(correct.status, 'correct');
   assert.equal(correct.emoji, undefined);
   assert.equal(correct.timer, null);
-  const answering = engine.teamView(state, rounds, 2, now + 6000).question;
-  assert.ok(answering.emoji);
-  assert.ok(answering.timer);
-  assert.equal(answering.timer.durationSec, 30);
 });

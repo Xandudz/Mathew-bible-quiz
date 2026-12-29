@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const store = require('../lib/store.js');
 const engine = require('../lib/quiz-engine.js');
-const { makeGame, missOtherSeats } = require('./helpers.js');
+const { makeGame } = require('./helpers.js');
 
 function tempFolder(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matthew-quiz-store-'));
@@ -21,11 +21,11 @@ test('save and load round-trip a real game state', (t) => {
   engine.startRound(state);
   engine.beginQuestion(state, rounds);
   engine.startTimer(state, rounds, { seconds: 30 }, 5000); // running while r1q1 is answered
-  engine.submitAnswer(state, { seat: 0, text: 'Caesarea Philippi' });
-  engine.judge(state, { seat: 0, correct: true });
-  missOtherSeats(state, 0); // last answering seat misses: the timer clears
+  engine.submitAnswer(state, { seat: 0, text: 'wrong place' });
+  engine.judge(state, { seat: 0, correct: false }); // Wrong verdict unlocks the emoji clue
   engine.releaseClue(state);
-  missOtherSeats(state, 0);
+  engine.submitAnswer(state, { seat: 0, text: 'Caesarea Philippi' });
+  engine.judge(state, { seat: 0, correct: true }); // 5 points at the emoji clue
   engine.reveal(state);
   engine.nextQuestion(state, rounds); // r1q2 begins
   engine.startTimer(state, rounds, {}, 6000); // default 60 s for clue1
@@ -41,8 +41,7 @@ test('save and load round-trip a real game state', (t) => {
   assert.equal(loaded.teams[0].token, 'token-0');
 
   // The loaded copy is a working state the engine can carry on from.
-  engine.noAnswer(loaded, { seat: 1 });
-  missOtherSeats(loaded, 1);
+  engine.noAnswer(loaded, { seat: 1 }); // r1q2 belongs to Team B; a Pass unlocks the clue
   engine.releaseClue(loaded);
   engine.submitAnswer(loaded, { seat: 1, text: 'Bethlehem' });
   engine.judge(loaded, { seat: 1, correct: true });
