@@ -624,6 +624,10 @@ function createQuizServer(options = {}) {
   function restoreTimer() {
     if (state.current && state.current.timer) {
       if (engine.expireTimer(state, Date.now())) saveState();
+    } else if (state.current && state.current.kind === 'reference' && state.current.stage === 'buzzing' && state.current.buzzedTeam == null && !state.current.timedOut && state.phase === 'question') {
+      // Saves made before the buzz window existed reopen with a fresh window.
+      engine.autoTimer(state, rounds, Date.now());
+      saveState();
     }
     scheduleTimer();
   }

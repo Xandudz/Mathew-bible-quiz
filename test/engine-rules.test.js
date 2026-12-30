@@ -379,12 +379,14 @@ test('timer: defaults follow each round file, and untimed steps cannot be timed'
   playQuestion(state, rounds, 'correct'); // r2q8 -> round-summary
   engine.nextRound(state, rounds); // Round III
 
-  // Round III: no timer while the buzzers are open, 60 s once a team has buzzed.
-  engine.beginQuestion(state, rounds); // r3q1
+  // Round III: a 20 s buzz window opens with the question, 60 s once a team has buzzed.
+  engine.beginQuestion(state, rounds, NOW); // r3q1
   assert.equal(state.current.stage, 'buzzing');
-  assert.equal(engine.canStartTimer(state), false);
-  expectStatus(() => engine.startTimer(state, rounds, {}, NOW), 409);
-  engine.buzz(state, { seat: 0 });
+  assert.equal(state.current.timer.durationSec, 20);
+  assert.equal(engine.canStartTimer(state), true);
+  recordDefault();
+  engine.buzz(state, { seat: 0 }, rounds, NOW);
+  assert.equal(state.current.timer.durationSec, 60);
   assert.equal(engine.adminView(state, rounds, NOW).current.defaultSeconds, 60);
   recordDefault();
   engine.judge(state, { seat: 0, correct: true }); // oral answer
@@ -413,6 +415,7 @@ test('timer: defaults follow each round file, and untimed steps cannot be timed'
     ['word', 'letters', 30],
     ['word', 'clue', 30],
     ['saying', 'saying', 60],
+    ['reference', 'buzzing', 20],
     ['reference', 'answering', 60],
     ['visual', 'open', 30],
     ['visual', 'hint', 30],

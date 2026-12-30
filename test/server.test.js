@@ -784,7 +784,9 @@ test('full game over HTTP: Rounds I-V, Rapid Fire, tie-break, persistence and re
   await admin('begin-question');
   assert.equal(quiz.state.current.stage, 'buzzing');
   const buzzViewA = await streamA.waitFor((e) => e.event === 'state' && e.data.buzz && e.data.phase === 'question', 3000, mark);
-  assert.deepEqual(buzzViewA.data.buzz, { open: true, timer: null });
+  assert.equal(buzzViewA.data.buzz.open, true);
+  assert.equal(buzzViewA.data.buzz.timedOut, false);
+  assert.equal(buzzViewA.data.buzz.timer.durationSec, 20);
   assert.equal(buzzViewA.data.question, undefined);
   assert.doesNotMatch(buzzViewA.raw, /Blessed are the poor in spirit/);
   assert.doesNotMatch(buzzViewA.raw, /Matthew 5:3/);

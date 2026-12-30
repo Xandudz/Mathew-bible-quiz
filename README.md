@@ -15,7 +15,7 @@ installed — the folder carries its own copy of Node.js (the program that runs 
 | `public/` | The team screen, the Quizmaster console, the audience (projector) screen, styles, fonts and pictures. |
 | `questions/` | The 32 prepared questions, one file per round (Round V is spoken, not prepared). |
 | `images/` | The pictures used by Round IV. |
-| `test/` | Automated checks (69 tests) for the rules, storage, server and audience-screen secrecy. |
+| `test/` | Automated checks (81 tests) for the rules, storage, server and audience-screen secrecy. |
 | `docs/` | The church approval letter, the design spec, the build plan, lessons, and the **one-page printable Quizmaster guide** (`quizmaster-guide.html` — open it in a browser and press Ctrl+P). |
 | `data/` | Created automatically while a quiz runs; holds the live score file. Not present in a fresh handover. |
 
@@ -117,8 +117,9 @@ releases.
   Round IV picture shrinks when the four options are shown so nothing falls below the bottom edge).
 - **Round III on the team laptops:** every team keeps its **BUZZ** button and is told to *listen to
   the verse* the Quizmaster reads aloud — the wording never points teams at the Quizmaster's or
-  projector screen. Once a team buzzes, the other laptops show **"Team C buzzed first"** (with the
-  real team letter).
+  projector screen. A countdown runs while the buzz window is open; if it closes with no buzz the
+  BUZZ button is replaced by a **"The buzz window has closed"** notice. Once a team buzzes, the
+  other laptops show **"Team C buzzed first"** (with the real team letter).
 - **Spoken answers count.** The Quizmaster can press ✓ Correct or ✗ Wrong at any point
   during the turn, even if nothing was typed. In Round IV a tap on one of the four options is
   marked automatically; a spoken choice can be marked the same way.
@@ -138,6 +139,12 @@ releases.
   typing box (the clock keeps running); the Captain says the answer aloud and the Quizmaster marks
   ✓ / ✗. The intro and each saying state this on the console, team laptops and projector.
 - Round III — Fastest Finger First: every team sees BUZZ; only the first buzz answers the reference (10 pts).
+  Each question opens a **20-second buzz window** automatically, counting down on the console, the
+  projector and every team laptop; a buzz inside the window swaps to the usual 60-second answer
+  clock. If nobody buzzes before the window closes, **no team scores** and the main button becomes
+  **"Show the answer"**, then **"Next question"**. The window length is adjustable per round
+  (5–300 s) in the Timer drawer at the round intro, and the drawer can start a fresh window
+  mid-question. **Undo last step** reopens a closed window paused with the full time.
   The Quizmaster reads the verse aloud — the teams only hear it; the text stays hidden on every
   screen until the reveal, then appears everywhere. If nobody buzzes, pick a team under **More options**,
   or press the main button **"Nobody knows: show the answer"**. After a **Wrong** verdict (or a
@@ -256,7 +263,7 @@ or, without any installed Node:
 runtime\node.exe --test
 ```
 
-Expected result: 69 tests pass, 0 fail. The tests cover the rules engine, the storage
+Expected result: 81 tests pass, 0 fail. The tests cover the rules engine, the storage
 layer and the HTTP server, including one-team-per-question turns, spoken verdicts, time-outs
 without an automatic Wrong, timers, undo, tie-breaks, restart recovery, laptop replacement,
 score corrections and the old-save backup. Four further tests prove the audience screen is
@@ -274,7 +281,7 @@ saved `data/` scores. On a fresh clone:
 2. Open a terminal in the cloned folder and run `node server.js`
    (instead of double-clicking `Start Quiz.bat`, which expects the bundled copy).
 3. Read the two addresses it prints, exactly as in "Starting the quiz" above.
-4. Run the checks with `node --test` (expect 69 pass).
+4. Run the checks with `node --test` (expect 81 pass).
 
 Everything else — fonts, styles, pictures, questions — is already in the clone, so it still
 needs no internet at quiz time.
@@ -285,5 +292,5 @@ needs no internet at quiz time.
 2. Copy the whole folder to another location (e.g. a USB stick or another laptop) and
    double-click `Start Quiz.bat` there — it must work from the copy, with spaces in the path.
 3. Join one team from a second device on the same Wi-Fi and confirm the lobby updates.
-4. Run the test suite once more (`node --test`) and confirm 69 pass.
+4. Run the test suite once more (`node --test`) and confirm 81 pass.
 5. Confirm the folder needs no internet: fonts, styles and pictures are all local.

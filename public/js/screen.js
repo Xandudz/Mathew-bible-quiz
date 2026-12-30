@@ -153,6 +153,12 @@
   function questionMain() {
     const card = h('div', { class: 'screen-card' });
     if (view.buzz) {
+      if (view.buzz.timedOut) {
+        card.appendChild(h('div', { class: 'screen-big-center' },
+          h('h1', { class: 'screen-title-big' }, 'No team buzzed in time'),
+          h('p', { class: 'screen-sub-big' }, 'Nobody scores this question. The answer is coming next.')));
+        return card;
+      }
       card.appendChild(h('div', { class: 'screen-big-center' },
         h('h1', { class: 'screen-title-big' }, 'Listen to the verse'),
         h('p', { class: 'screen-sub-big' }, 'The Quizmaster is reading the verse aloud. The first team to buzz gives the Bible reference.')));

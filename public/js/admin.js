@@ -327,7 +327,10 @@
       case 'question': {
         const cur = view.current;
         if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null) {
-          return { text: 'Read the verse aloud, then wait for a team to buzz.', main: { label: 'Nobody knows: show the answer', action: 'reveal' } };
+          if (cur.timedOut) {
+            return { text: 'No team buzzed in time — nobody scores this question. Show the answer, then move on.', main: { label: 'Show the answer', action: 'reveal' } };
+          }
+          return { text: 'Read the verse aloud — the buzz window is counting down. The first team to press BUZZ answers.', main: { label: 'Nobody knows: show the answer', action: 'reveal' } };
         }
         if (cur.kind === 'reference' && cur.stage === 'answering' && cur.status === 'answering' && !cur.timedOut) {
           return { text: 'Team ' + teamLabelOf(cur.address) + ' buzzed first. Ask them for the Bible reference.', main: null };
@@ -898,8 +901,13 @@
   function teamPanel(cur, revealed) {
     const panel = h('section', { class: 'card team-panel' });
     if (cur.kind === 'reference' && cur.stage === 'buzzing' && cur.buzzedTeam == null && !revealed) {
+      if (cur.timedOut) {
+        panel.appendChild(h('h2', null, 'Buzz window closed'));
+        panel.appendChild(h('div', { class: 'card-bad' }, 'No team buzzed in time — no points on this question.'));
+        return panel;
+      }
       panel.appendChild(h('h2', null, 'Buzzers open'));
-      panel.appendChild(h('p', null, 'The first team to press BUZZ on its laptop answers. If nobody buzzes, pick a team under More options, or press "Nobody knows: show the answer".'));
+      panel.appendChild(h('p', null, 'The first team to press BUZZ on its laptop answers. If nobody buzzes before the window closes, nobody scores. You can also pick a team under More options, or press "Nobody knows: show the answer".'));
       return panel;
     }
     const team = view.teams.find((t) => t.seat === cur.address);
@@ -1507,6 +1515,7 @@
     letters: 'Jumbled letters',
     clue: 'Bible-reference clue',
     saying: 'Jumbled saying',
+    buzz: 'Buzz window',
     answer: 'Buzzer answer',
     open: 'Open picture',
     hint: 'Hint',

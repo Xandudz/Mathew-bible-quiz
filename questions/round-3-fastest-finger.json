@@ -3,7 +3,7 @@
   "key": "fastest-finger",
   "title": "Fastest Finger First",
   "subtitle": "Sayings of Jesus — Name the Reference",
-  "seconds": { "answer": 60 },
+  "seconds": { "buzz": 20, "answer": 60 },
   "questions": [
     {
       "id": "r3q1",

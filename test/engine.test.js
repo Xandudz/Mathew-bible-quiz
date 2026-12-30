@@ -344,7 +344,7 @@ test('Round III: buzz locks the others, pick-team works, oral judging, no-buzz r
 
   for (const seat of [0, 1, 2, 3]) {
     const v = view(state, rounds, seat);
-    assert.deepEqual(v.buzz, { open: true, timer: null });
+    assert.deepEqual(v.buzz, { open: true, timer: null, timedOut: false });
     assert.equal(v.question, undefined);
     assert.equal(JSON.stringify(v).includes(q1.quote), false);
     assert.equal(JSON.stringify(v).includes(q1.answer), false);

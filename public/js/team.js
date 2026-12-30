@@ -250,7 +250,9 @@
         else if (v.question.status === 'locked') text = 'Your choice is locked in.';
         else if (v.question.timedOut) text = "Time's up. The Quizmaster will mark the answer.";
         else text = 'Your question: ' + stageTitle(v.question);
-      } else if (v.buzz) text = 'Buzzers are open. Press BUZZ if you know the reference.';
+      } else if (v.buzz) text = v.buzz.timedOut
+        ? 'No team buzzed in time — nobody scores this question.'
+        : 'Buzzers are open. Press BUZZ if you know the reference.';
       else if (v.turn) text = "Team " + v.turn.team + "'s turn.";
     } else if (v.phase === 'revealed' && v.reveal) {
       text = 'The answer is ' + v.reveal.answer + '. ' + v.reveal.verse + '.';
@@ -1125,6 +1127,12 @@
   }
 
   function buzzCard() {
+    if (view.buzz && view.buzz.timedOut) {
+      return h('section', { class: 'card buzz-screen' },
+        h('p', { class: 'eyebrow' }, 'Round ' + roman(view.round.number) + ' · ' + view.round.title),
+        h('h1', null, 'The buzz window has closed'),
+        h('p', { class: 'muted' }, 'No team buzzed in time — nobody scores this question. The Quizmaster will show the answer and move on.'));
+    }
     const card = h('section', { class: 'card buzz-screen' },
       h('p', { class: 'eyebrow' }, 'Round ' + roman(view.round.number) + ' · ' + view.round.title),
       h('h1', null, 'Listen to the verse — know the reference? Buzz in!'),
