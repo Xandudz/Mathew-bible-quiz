@@ -265,7 +265,8 @@
     } else if (v.phase === 'tiebreak') {
       text = 'Sudden-death tie-break.';
     } else if (v.phase === 'final') {
-      text = v.winner ? 'Final result. Winner: Team ' + v.winner.label + '.' : 'Final standings.';
+      const w = finalWinner(v);
+      text = w ? 'Final result. Winner: Team ' + w.label + '.' : 'Final standings.';
     } else if (v.phase === 'lobby') {
       text = 'You have joined the lobby. Waiting for the Quizmaster.';
     }
@@ -1309,18 +1310,28 @@
     return box;
   }
 
+  // The engine leaves winner null for a clear leader; derive it like /screen does.
+  function finalWinner(v) {
+    if (v.winner) return v.winner;
+    const rows = v.leaderboard || [];
+    if (v.phase !== 'final' || !rows.length) return null;
+    const leaders = rows.filter((r) => r.total === rows[0].total);
+    return leaders.length === 1 ? leaders[0] : null;
+  }
+
   function screenFinal() {
     const card = h('section', { class: 'card' });
     card.appendChild(h('p', { class: 'eyebrow' }, 'Final result'));
     card.appendChild(h('h1', null, 'Final standings'));
-    if (view.winner) {
+    const winner = finalWinner(view);
+    if (winner) {
       card.appendChild(h('div', { class: 'winner-banner' },
         h('span', { class: 'trophy', 'aria-hidden': 'true' }, '🏆'),
-        h('div', { class: 'winner-name', text: 'Winner: Team ' + view.winner.label + (view.winner.name ? ' — ' + view.winner.name : '') }),
+        h('div', { class: 'winner-name', text: 'Winner: Team ' + winner.label + (winner.name ? ' — ' + winner.name : '') }),
         h('div', { class: 'winner-sub' }, 'Congratulations!')));
     } else if (view.tiedForFirst && view.tiedForFirst.length > 1) {
       card.appendChild(h('div', { class: 'banner banner-info' },
-        'Tied for first place: ' + view.tiedForFirst.map((l) => 'Team ' + l).join(' and ') + '. A sudden-death tie-break will decide the winner.'));
+        'Tied for first place: ' + view.tiedForFirst.map((l) => 'Team ' + l).join(' and ') + '. A sudden-death tie-break can decide the winner.'));
     } else if (!view.tiebreak) {
       card.appendChild(h('p', { class: 'muted' }, 'The Quizmaster is finalising the result…'));
     }

@@ -134,7 +134,11 @@
     const left = h('div', { class: 'screen-head-left' },
       h('span', { class: 'screen-brand' }, 'Gospel of Matthew Bible Quiz'));
     if (round) {
-      left.appendChild(h('span', { class: 'screen-round', text: 'Round ' + roman(round.number) + ' — ' + round.title }));
+      const label = view.phase === 'rapid-fire' ? 'Round V — Rapid Fire'
+        : view.phase === 'tiebreak' ? 'Sudden-death tie-break'
+        : view.phase === 'final' ? 'Final result'
+        : 'Round ' + roman(round.number) + ' — ' + round.title;
+      left.appendChild(h('span', { class: 'screen-round', text: label }));
     }
     const right = h('div', { class: 'screen-head-right' });
     const q = view && view.question;
@@ -321,7 +325,7 @@
     } else if (view.phase === 'final' && view.tiedForFirst && view.tiedForFirst.length > 1) {
       wrap.appendChild(h('div', { class: 'screen-winner' },
         h('div', { class: 'screen-winner-name', text: 'Tied for first: ' + view.tiedForFirst.map((l) => 'Team ' + l).join(', ') }),
-        h('div', { class: 'screen-winner-sub' }, 'A tie-break decides the winner.')));
+        h('div', { class: 'screen-winner-sub' }, 'A tie-break can decide the winner.')));
     }
     if (view.phase === 'tiebreak' && view.tiebreak) {
       wrap.appendChild(h('p', { class: 'screen-sub-big' }, 'Tie-break — Team ' + view.tiebreak.currentLabel + ' is answering.'));
