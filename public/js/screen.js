@@ -83,13 +83,15 @@
     });
   }
 
-  // Shrink the whole standings board (winner banner + title + table) as one
-  // unit so every team row stays inside the card on short projector windows.
-  let boardFit = null;
-  function fitBoard() {
-    if (!boardFit) return;
-    const card = boardFit.card;
-    const wrap = boardFit.wrap;
+  // Shrink a whole card's content as one unit so nothing is clipped on short
+  // projector windows. keepHeight also shrinks the layout box (standings board,
+  // whose children are plain blocks); question cards keep their natural layout
+  // height so the inner question box never re-clips the scaled text.
+  let cardFit = null;
+  function fitCard() {
+    if (!cardFit) return;
+    const card = cardFit.card;
+    const wrap = cardFit.wrap;
     wrap.style.transform = '';
     wrap.style.height = '';
     const pad = getComputedStyle(card);
@@ -98,13 +100,13 @@
     if (avail > 0 && natural > avail) {
       const scale = avail / natural;
       wrap.style.transform = 'scale(' + scale + ')';
-      wrap.style.height = Math.floor(natural * scale) + 'px';
+      if (cardFit.keepHeight) wrap.style.height = Math.floor(natural * scale) + 'px';
     }
   }
-  function scheduleBoardFit(card, wrap) {
-    boardFit = { card, wrap };
+  function scheduleCardFit(card, wrap, keepHeight) {
+    cardFit = { card, wrap, keepHeight: !!keepHeight };
     requestAnimationFrame(() => {
-      if (boardFit && boardFit.wrap === wrap) fitBoard();
+      if (cardFit && cardFit.wrap === wrap) fitCard();
     });
   }
 
@@ -161,6 +163,7 @@
       card.appendChild(h('p', { class: 'screen-sub-big' }, 'Waiting for the Quizmaster…'));
       return card;
     }
+    const wrap = h('div', { class: 'screen-card-fit' });
     const box = h('div', { class: 'screen-question-box' });
     let textEl = null;
     if (q.kind === 'place') {
@@ -182,17 +185,17 @@
         box.appendChild(textEl);
       }
     }
-    card.appendChild(box);
+    wrap.appendChild(box);
     if (textEl) scheduleFit(textEl, box);
 
     if (q.kind === 'place' && q.emoji) {
-      card.appendChild(h('div', { class: 'screen-emoji', role: 'img', 'aria-label': 'Emoji clue', text: q.emoji }));
+      wrap.appendChild(h('div', { class: 'screen-emoji', role: 'img', 'aria-label': 'Emoji clue', text: q.emoji }));
     }
     if (q.kind === 'word' && q.referenceClue) {
-      card.appendChild(h('div', { class: 'screen-clue' }, h('strong', null, 'Bible reference clue: '), q.referenceClue));
+      wrap.appendChild(h('div', { class: 'screen-clue' }, h('strong', null, 'Bible reference clue: '), q.referenceClue));
     }
     if (q.kind === 'visual' && q.hint) {
-      card.appendChild(h('div', { class: 'screen-clue' }, h('strong', null, 'Hint: '), q.hint));
+      wrap.appendChild(h('div', { class: 'screen-clue' }, h('strong', null, 'Hint: '), q.hint));
     }
     if (q.kind === 'visual' && Array.isArray(q.options)) {
       const grid = h('div', { class: 'screen-options', role: 'group', 'aria-label': 'Four options' });
@@ -201,39 +204,42 @@
           h('span', { class: 'screen-option-letter', text: 'ABCD'[i] + '.' }),
           h('span', { class: 'screen-option-text', text })));
       });
-      card.appendChild(grid);
+      wrap.appendChild(grid);
     }
 
     if (q.timedOut && (!view.verdict || !view.verdict.correct)) {
-      card.appendChild(h('div', { class: 'screen-verdict is-timeout' }, "⏰ Time's up"));
+      wrap.appendChild(h('div', { class: 'screen-verdict is-timeout' }, "⏰ Time's up"));
     }
     if (view.verdict) {
       const v = view.verdict;
       if (v.correct) {
-        card.appendChild(h('div', { class: 'screen-verdict is-correct' },
+        wrap.appendChild(h('div', { class: 'screen-verdict is-correct' },
           '✓ Correct! +' + v.points + (v.points === 1 ? ' point' : ' points') + ' — Team ' + v.team + (v.faithCard ? ' (Faith Card ×2)' : '')));
       } else {
-        card.appendChild(h('div', { class: 'screen-verdict is-wrong' }, '✗ Not correct — Team ' + v.team));
+        wrap.appendChild(h('div', { class: 'screen-verdict is-wrong' }, '✗ Not correct — Team ' + v.team));
       }
     }
+    card.appendChild(wrap);
+    scheduleCardFit(card, wrap);
     return card;
   }
 
   function revealMain() {
     const r = view.reveal;
     const card = h('div', { class: 'screen-card' });
-    card.appendChild(h('p', { class: 'screen-eyebrow' }, 'Round ' + roman(r.round) + ' — ' + r.roundTitle));
+    const wrap = h('div', { class: 'screen-card-fit' });
+    wrap.appendChild(h('p', { class: 'screen-eyebrow' }, 'Round ' + roman(r.round) + ' — ' + r.roundTitle));
     const box = h('div', { class: 'screen-question-box' });
     const answerEl = h('p', { class: 'screen-question screen-answer', text: r.answer });
     box.appendChild(answerEl);
-    card.appendChild(box);
+    wrap.appendChild(box);
     scheduleFit(answerEl, box);
-    card.appendChild(h('p', { class: 'screen-verse' }, h('strong', null, 'Bible reference: '), r.verse));
+    wrap.appendChild(h('p', { class: 'screen-verse' }, h('strong', null, 'Bible reference: '), r.verse));
     if (r.kind === 'reference' && r.quote) {
-      card.appendChild(h('blockquote', { class: 'screen-quote', text: r.quote }));
+      wrap.appendChild(h('blockquote', { class: 'screen-quote', text: r.quote }));
     }
     if (r.kind === 'place' && r.emoji) {
-      card.appendChild(h('div', { class: 'screen-emoji', role: 'img', 'aria-label': 'Emoji clue', text: r.emoji }));
+      wrap.appendChild(h('div', { class: 'screen-emoji', role: 'img', 'aria-label': 'Emoji clue', text: r.emoji }));
     }
     if (r.kind === 'visual' && Array.isArray(r.options)) {
       const grid = h('div', { class: 'screen-options', role: 'group', 'aria-label': 'The four options' });
@@ -243,13 +249,15 @@
           h('span', { class: 'screen-option-text', text }),
           i === r.correctIndex ? h('span', { class: 'screen-option-mark' }, '✓') : null));
       });
-      card.appendChild(grid);
+      wrap.appendChild(grid);
     }
     if (r.scorers && r.scorers.length) {
-      card.appendChild(h('p', { class: 'screen-scorers' }, 'Scored: ' + r.scorers.map((s) => 'Team ' + s.label + ' +' + s.points + (s.faithCard ? ' (×2)' : '')).join('   ·   ')));
+      wrap.appendChild(h('p', { class: 'screen-scorers' }, 'Scored: ' + r.scorers.map((s) => 'Team ' + s.label + ' +' + s.points + (s.faithCard ? ' (×2)' : '')).join('   ·   ')));
     } else {
-      card.appendChild(h('p', { class: 'screen-scorers' }, 'No points scored on this question.'));
+      wrap.appendChild(h('p', { class: 'screen-scorers' }, 'No points scored on this question.'));
     }
+    card.appendChild(wrap);
+    scheduleCardFit(card, wrap);
     return card;
   }
 
@@ -319,7 +327,7 @@
     wrap.appendChild(h('h1', { class: 'screen-board-title', text: title }));
     wrap.appendChild(scoreboardTable(rows, { roundSummary: view.phase === 'round-summary' }));
     card.appendChild(wrap);
-    scheduleBoardFit(card, wrap);
+    scheduleCardFit(card, wrap, true);
     return card;
   }
 
@@ -347,7 +355,7 @@
 
   function render() {
     app.textContent = '';
-    boardFit = null;
+    cardFit = null;
     if (!view) {
       app.appendChild(h('div', { class: 'screen-card screen-big-center' },
         h('p', { class: 'screen-sub-big' }, connLost ? 'Reconnecting to the quiz server…' : 'Connecting to the quiz server…')));
@@ -383,7 +391,7 @@
     });
   }
   setInterval(updateCountdowns, 250);
-  window.addEventListener('resize', fitBoard);
+  window.addEventListener('resize', fitCard);
 
   function applyView(next) {
     if (!next) return;

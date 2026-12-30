@@ -1125,6 +1125,8 @@ img { max-width: 100%; }
 
 .screen-board-card { gap: 14px; }
 .screen-board-fit { width: 100%; flex: 0 0 auto; transform-origin: top center; }
+.screen-card-fit { width: 100%; flex: 0 0 auto; transform-origin: top center; display: flex; flex-direction: column; gap: 16px; }
+.screen-card-fit .screen-question-box { flex: 0 0 auto; overflow: visible; }
 .screen-board-title { font-family: var(--serif); font-size: clamp(2.2rem, 4vw, 3.2rem); color: var(--burgundy); margin: 0; text-align: center; }
 .screen-board { width: 100%; border-collapse: collapse; font-size: clamp(1.6rem, 2.6vw, 2.2rem); }
 .screen-board th { text-align: left; font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-soft); padding: 10px 16px; border-bottom: 3px solid var(--line-strong); }
